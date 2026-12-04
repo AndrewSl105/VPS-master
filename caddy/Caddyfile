@@ -1,0 +1,15 @@
+# Bootstrap config. The panel replaces it at runtime via the admin API (unix socket below)
+# with the full config: this site + project domains. `caddy run --resume` keeps that across restarts.
+{
+	email {$ACME_EMAIL}
+	admin unix//run/caddy-admin/admin.sock
+}
+
+{$PANEL_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy panel:8080
+}

@@ -1,0 +1,39 @@
+# Dependencies & build output
+node_modules/
+dist/
+build/
+coverage/
+.turbo/
+.vite/
+*.tsbuildinfo
+.pnpm-store/
+
+# Local env & secrets (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+id_ecdsa*
+.env.panel
+
+# Runtime data
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+/apps/api/.data/
+
+# Logs / OS / editor
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

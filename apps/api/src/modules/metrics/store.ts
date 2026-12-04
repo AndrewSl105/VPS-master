@@ -1,0 +1,169 @@
+import { sql } from "drizzle-orm";
+import { db, sqlite } from "../../db/client";
+import { alerts, containerMetrics, hostMetrics } from "../../db/schema";
+import { ulid } from "../../lib/ids";
+import { containerStats, type ContainerSample } from "../docker/stats";
+import { hostSampler, type HostSample } from "../host/sampler";
+
+/** Prepare on first use: statements must not be compiled before migrations have run. */
+function lazyStmt(source: string) {
+  let stmt: ReturnType<typeof sqlite.prepare> | null = null;
+  const get = () => (stmt ??= sqlite.prepare(source));
+  return {
+    run: (...args: unknown[]) => (get() as unknown as { run: (...a: unknown[]) => unknown }).run(...args),
+    all: (...args: unknown[]) => (get() as unknown as { all: (...a: unknown[]) => unknown[] }).all(...args),
+  };
+}
+
+const MIN = 60_000;
+const RETENTION = { raw: 60 * MIN, "1m": 24 * 60 * MIN, "15m": 30 * 24 * 60 * MIN } as const;
+
+function insertHost(s: HostSample) {
+  db.insert(hostMetrics)
+    .values({
+      ts: s.t,
+      resolution: "raw",
+      cpuPct: s.cpuPct,
+      cpuPerCore: s.cpuPerCore,
+      load1: s.load[0],
+      load5: s.load[1],
+      load15: s.load[2],
+      memUsed: s.memUsed,
+      memCached: s.memCached,
+      memTotal: s.memTotal,
+      swapUsed: s.swapUsed,
+      swapTotal: s.swapTotal,
+      diskRootUsed: s.diskRootUsed,
+      diskRootTotal: s.diskRootTotal,
+      diskDockerUsed: s.diskDockerUsed,
+      diskDockerTotal: s.diskDockerTotal,
+      netRxBps: s.netRxBps,
+      netTxBps: s.netTxBps,
+    })
+    .onConflictDoNothing()
+    .run();
+}
+
+function insertContainers(samples: ContainerSample[]) {
+  if (!samples.length) return;
+  db.insert(containerMetrics)
+    .values(
+      samples.map((s) => ({
+        ts: s.t,
+        resolution: "raw" as const,
+        containerId: s.id,
+        composeProject: s.composeProject,
+        service: s.service ?? s.name,
+        cpuPct: s.cpuPct,
+        memUsage: s.memUsage,
+        memLimit: s.memLimit,
+        netRxBps: s.netRxBps,
+        netTxBps: s.netTxBps,
+        blkReadBps: s.blkReadBps,
+        blkWriteBps: s.blkWriteBps,
+      })),
+    )
+    .onConflictDoNothing()
+    .run();
+}
+
+/**
+ * Aggregate finer rows into coarser buckets (avg; max for totals). Idempotent (INSERT OR REPLACE)
+ * so re-running over the last few buckets is safe.
+ */
+const rollupHost = lazyStmt(`
+  INSERT OR REPLACE INTO host_metrics (ts, resolution, cpu_pct, cpu_per_core, load1, load5, load15, mem_used, mem_cached, mem_total,
+    swap_used, swap_total, disk_root_used, disk_root_total, disk_docker_used, disk_docker_total, net_rx_bps, net_tx_bps)
+  SELECT (ts / CAST(@bucket AS INTEGER)) * CAST(@bucket AS INTEGER) AS b, @to, avg(cpu_pct), NULL, avg(load1), avg(load5), avg(load15), CAST(avg(mem_used) AS INTEGER),
+    CAST(avg(mem_cached) AS INTEGER), max(mem_total), CAST(avg(swap_used) AS INTEGER), max(swap_total), CAST(avg(disk_root_used) AS INTEGER),
+    max(disk_root_total), CAST(avg(disk_docker_used) AS INTEGER), max(disk_docker_total), avg(net_rx_bps), avg(net_tx_bps)
+  FROM host_metrics WHERE resolution = @from AND ts >= @since AND ts < @until GROUP BY b`);
+
+const rollupContainers = lazyStmt(`
+  INSERT OR REPLACE INTO container_metrics (ts, resolution, container_id, compose_project, service, cpu_pct, mem_usage, mem_limit,
+    net_rx_bps, net_tx_bps, blk_read_bps, blk_write_bps)
+  SELECT (ts / CAST(@bucket AS INTEGER)) * CAST(@bucket AS INTEGER) AS b, @to, container_id, max(compose_project), max(service), avg(cpu_pct), CAST(avg(mem_usage) AS INTEGER),
+    max(mem_limit), avg(net_rx_bps), avg(net_tx_bps), avg(blk_read_bps), avg(blk_write_bps)
+  FROM container_metrics WHERE resolution = @from AND ts >= @since AND ts < @until GROUP BY b, container_id`);
+
+export function rollup(now = Date.now()) {
+  const steps: { from: string; to: string; bucket: number; lookback: number }[] = [
+    { from: "raw", to: "1m", bucket: MIN, lookback: 5 * MIN },
+    { from: "1m", to: "15m", bucket: 15 * MIN, lookback: 60 * MIN },
+  ];
+  sqlite.transaction(() => {
+    for (const s of steps) {
+      const until = Math.floor(now / s.bucket) * s.bucket; // only completed buckets
+      const since = until - s.lookback;
+      const args = { bucket: s.bucket, to: s.to, from: s.from, since, until };
+      rollupHost.run(args);
+      rollupContainers.run(args);
+    }
+    for (const [res, keep] of Object.entries(RETENTION)) {
+      db.delete(hostMetrics).where(sql`${hostMetrics.resolution} = ${res} AND ${hostMetrics.ts} < ${now - keep}`).run();
+      db.delete(containerMetrics).where(sql`${containerMetrics.resolution} = ${res} AND ${containerMetrics.ts} < ${now - keep}`).run();
+    }
+  })();
+}
+
+// ───────────── Alerts: disk > 85% or RAM > 90% for more than 5 minutes ─────────────
+
+const ALERT_RULES = [
+  { kind: "disk" as const, threshold: 85, value: (s: HostSample) => (s.diskRootUsed / (s.diskRootTotal || 1)) * 100 },
+  { kind: "ram" as const, threshold: 90, value: (s: HostSample) => (s.memUsed / (s.memTotal || 1)) * 100 },
+];
+const ALERT_AFTER_MS = 5 * MIN;
+const since = new Map<string, number>();
+
+function evaluateAlerts(s: HostSample) {
+  for (const rule of ALERT_RULES) {
+    const v = rule.value(s);
+    const open = db.select().from(alerts).where(sql`${alerts.kind} = ${rule.kind} AND ${alerts.resolvedAt} IS NULL`).get();
+    if (v > rule.threshold) {
+      if (!since.has(rule.kind)) since.set(rule.kind, s.t);
+      if (!open && s.t - since.get(rule.kind)! >= ALERT_AFTER_MS) {
+        db.insert(alerts).values({ id: ulid(), kind: rule.kind, value: v }).run();
+      } else if (open) {
+        db.update(alerts).set({ value: v }).where(sql`${alerts.id} = ${open.id}`).run();
+      }
+    } else {
+      since.delete(rule.kind);
+      if (open) db.update(alerts).set({ resolvedAt: new Date(s.t) }).where(sql`${alerts.id} = ${open.id}`).run();
+    }
+  }
+}
+
+export function openAlerts(): { kind: "disk" | "ram"; value: number }[] {
+  return db
+    .select()
+    .from(alerts)
+    .where(sql`${alerts.resolvedAt} IS NULL`)
+    .all()
+    .map((a) => ({ kind: a.kind, value: Math.round(a.value) }));
+}
+
+export function startMetricsStore() {
+  hostSampler.onSample((s) => {
+    try {
+      insertHost(s);
+      evaluateAlerts(s);
+    } catch {
+      /* never let metrics break the app */
+    }
+  });
+  containerStats.onSamples((samples) => {
+    try {
+      insertContainers(samples);
+    } catch {
+      /* ignore */
+    }
+  });
+  rollup();
+  setInterval(() => {
+    try {
+      rollup();
+    } catch {
+      /* ignore */
+    }
+  }, MIN).unref();
+}

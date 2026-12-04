@@ -1,0 +1,135 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+/* ── Design tokens. All colors live here so a dark theme can override :root later. ── */
+:root {
+  --bg: #ffffff;
+  --bg-subtle: #fafafa;
+  --bg-hover: #f0f0f0;
+  --fg: #0a0a0a;
+  --fg-muted: #6b6b6b;
+  --fg-faint: #a3a3a3; /* decorative / disabled only: fails AA as text */
+  --line: #0a0a0a;
+  --line-soft: #e5e5e5;
+  --accent: #6d28d9;
+  --accent-hover: #5b21b6;
+  --accent-soft: #f3eefc;
+  --live-bg: #e7f8ee;
+  --live-fg: #0f7a3d;
+  --building-bg: #fff6e0;
+  --building-fg: #9a6700;
+  --failed-bg: #fdecec;
+  --failed-fg: #b42318;
+  --stopped-bg: #f2f2f2;
+  --stopped-fg: #525252;
+  --danger: #b42318;
+  --danger-hover: #912018;
+  /* Data series: validated categorical order (dataviz reference palette), fixed, never cycled. */
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+  --series-7: #6a4ce2;
+  --series-8: #ec4647;
+  --grid: #e5e5e5;
+  --stroke: 1.5px;
+  --duration: 120ms;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-subtle: var(--bg-subtle);
+  --color-hover: var(--bg-hover);
+  --color-fg: var(--fg);
+  --color-muted: var(--fg-muted);
+  --color-faint: var(--fg-faint);
+  --color-line: var(--line);
+  --color-line-soft: var(--line-soft);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-live-bg: var(--live-bg);
+  --color-live-fg: var(--live-fg);
+  --color-building-bg: var(--building-bg);
+  --color-building-fg: var(--building-fg);
+  --color-failed-bg: var(--failed-bg);
+  --color-failed-fg: var(--failed-fg);
+  --color-stopped-bg: var(--stopped-bg);
+  --color-stopped-fg: var(--stopped-fg);
+  --color-danger: var(--danger);
+  --color-danger-hover: var(--danger-hover);
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --shadow-hard: 4px 4px 0 var(--line);
+  --default-transition-duration: var(--duration);
+}
+
+@theme {
+  --radius-*: initial;
+  --radius-xs: 2px;
+  --breakpoint-nav: 900px;
+}
+
+@utility border-strong {
+  border: var(--stroke) solid var(--line);
+}
+@utility tnum {
+  font-variant-numeric: tabular-nums;
+}
+@utility label-mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-muted);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--accent-soft);
+  }
+}
+
+/* uPlot: legend as a compact live readout under the plot. */
+.panel-chart .u-legend {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-muted);
+  text-align: left;
+  margin-top: 4px;
+}
+.panel-chart .u-legend th {
+  font-weight: 400;
+}
+.panel-chart .u-legend td {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.panel-chart .u-legend .u-marker {
+  border-radius: 0;
+  width: 10px;
+  height: 3px;
+}
+.panel-chart .u-legend .u-series {
+  padding: 0 8px 0 0;
+}

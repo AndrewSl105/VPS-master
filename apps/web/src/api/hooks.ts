@@ -1,0 +1,604 @@
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ACTIVE_DEPLOY_STATUSES,
+  type AuditEntryDto,
+  type SessionDto,
+  type TwoFactorStatus,
+  type CleanupPlan,
+  type CleanupPolicyDto,
+  type CleanupPolicyInput,
+  type CleanupRunDto,
+  type ComposeServiceInfo,
+  type DomainDto,
+  type ContainerAction,
+  type ContainerSeries,
+  type HostSeries,
+  type MetricsRange,
+  type TopConsumer,
+  type ContainerDto,
+  type DiskUsageDto,
+  type GeneralSettings,
+  type ImagesResponse,
+  type NetworkDto,
+  type PruneCategory,
+  type VolumeDto,
+  type CreateProjectInput,
+  type DeploymentDto,
+  type EnvDto,
+  type EnvGroupDto,
+  type EnvInputVar,
+  type EnvSaveInput,
+  type EnvVersionDetail,
+  type EnvVersionDto,
+  type GithubRepo,
+  type GithubSettings,
+  type LoginInput,
+  type MeResponse,
+  type OverviewResponse,
+  type ProjectDto,
+  type SetupInput,
+  type TestConnectionResult,
+  type UpdateProjectInput,
+} from "@panel/shared";
+import { api, ApiError, setCsrfToken } from "./client";
+
+export const meKey = ["auth", "me"] as const;
+
+export function useMe() {
+  return useQuery({
+    queryKey: meKey,
+    queryFn: async () => {
+      const me = await api<MeResponse>("/auth/me");
+      setCsrfToken(me.csrfToken);
+      return me;
+    },
+    staleTime: 60_000,
+  });
+}
+
+function useSessionMutation<T>(path: string) {
+  const qc = useQueryClient();
+  return useMutation<MeResponse, ApiError, T>({
+    mutationFn: (body) => api<MeResponse>(path, { method: "POST", body }),
+    onSuccess: (me) => {
+      setCsrfToken(me.csrfToken);
+      qc.setQueryData(meKey, me);
+    },
+  });
+}
+
+export const useLogin = () => useSessionMutation<LoginInput>("/auth/login");
+export const useSetup = () => useSessionMutation<SetupInput>("/auth/setup");
+
+export function useLogout() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<{ ok: true }>("/auth/logout", { method: "POST" }),
+    onSettled: () => {
+      setCsrfToken(null);
+      const prev = qc.getQueryData<MeResponse>(meKey);
+      qc.clear();
+      qc.setQueryData<MeResponse>(meKey, { user: null, setupRequired: false, csrfToken: null, version: prev?.version ?? "" });
+    },
+  });
+}
+
+export function useOverview() {
+  return useQuery({
+    queryKey: ["overview"],
+    queryFn: () => api<OverviewResponse>("/overview"),
+    refetchInterval: 5_000,
+  });
+}
+
+// ───────────── Projects ─────────────
+
+const isActive = (d: DeploymentDto | null | undefined) => !!d && ACTIVE_DEPLOY_STATUSES.includes(d.status);
+
+export function useProjects() {
+  return useQuery({ queryKey: ["projects"], queryFn: () => api<ProjectDto[]>("/projects") });
+}
+
+export function useProject(idOrSlug: string | undefined) {
+  return useQuery({
+    queryKey: ["project", idOrSlug],
+    queryFn: () => api<ProjectDto>(`/projects/${encodeURIComponent(idOrSlug!)}`),
+    enabled: !!idOrSlug,
+    refetchInterval: (q) => (isActive(q.state.data?.latestDeployment) ? 2_000 : 10_000),
+  });
+}
+
+export function useDeployments(projectId: string | undefined) {
+  return useQuery({
+    queryKey: ["deployments", projectId],
+    queryFn: () => api<DeploymentDto[]>(`/projects/${projectId}/deployments`),
+    enabled: !!projectId,
+    refetchInterval: (q) => (q.state.data?.some(isActive) ? 2_000 : 15_000),
+  });
+}
+
+export function useDeployment(id: string | undefined) {
+  return useQuery({
+    queryKey: ["deployment", id],
+    queryFn: () => api<DeploymentDto>(`/deployments/${id}`),
+    enabled: !!id,
+    refetchInterval: (q) => (isActive(q.state.data) ? 2_000 : false),
+  });
+}
+
+/** Invalidate everything that shows project/deploy state. */
+export function useInvalidateProjects() {
+  const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: ["projects"] });
+    void qc.invalidateQueries({ queryKey: ["project"] });
+    void qc.invalidateQueries({ queryKey: ["deployments"] });
+    void qc.invalidateQueries({ queryKey: ["overview"] });
+  };
+}
+
+export function useCreateProject() {
+  const inv = useInvalidateProjects();
+  return useMutation<ProjectDto, ApiError, CreateProjectInput>({
+    mutationFn: (body) => api<ProjectDto>("/projects", { method: "POST", body }),
+    onSuccess: inv,
+  });
+}
+
+export function useUpdateProject(id: string) {
+  const inv = useInvalidateProjects();
+  return useMutation<ProjectDto, ApiError, UpdateProjectInput>({
+    mutationFn: (body) => api<ProjectDto>(`/projects/${id}`, { method: "PATCH", body }),
+    onSuccess: inv,
+  });
+}
+
+export function useDeleteProject(id: string) {
+  const inv = useInvalidateProjects();
+  return useMutation<unknown, ApiError, { confirmName: string; removeVolumes: boolean; removeImages: boolean }>({
+    mutationFn: (body) => api(`/projects/${id}`, { method: "DELETE", body }),
+    onSuccess: inv,
+  });
+}
+
+export function useTestConnection(id: string) {
+  return useMutation<TestConnectionResult, ApiError, void>({
+    mutationFn: () => api<TestConnectionResult>(`/projects/${id}/test-connection`, { method: "POST" }),
+  });
+}
+
+export function useDeploy() {
+  const inv = useInvalidateProjects();
+  return useMutation<DeploymentDto, ApiError, { projectId: string; mode: "latest" | "redeploy" }>({
+    mutationFn: ({ projectId, mode }) => api<DeploymentDto>(`/projects/${projectId}/deploy`, { method: "POST", body: { mode } }),
+    onSuccess: inv,
+  });
+}
+
+export function useRollback() {
+  const inv = useInvalidateProjects();
+  return useMutation<DeploymentDto, ApiError, { projectId: string; deploymentId: string }>({
+    mutationFn: ({ projectId, deploymentId }) =>
+      api<DeploymentDto>(`/projects/${projectId}/rollback/${deploymentId}`, { method: "POST" }),
+    onSuccess: inv,
+  });
+}
+
+export function useCancelDeployment() {
+  const inv = useInvalidateProjects();
+  return useMutation<unknown, ApiError, string>({
+    mutationFn: (id) => api(`/deployments/${id}/cancel`, { method: "POST" }),
+    onSuccess: inv,
+  });
+}
+
+export function useProjectAction() {
+  const inv = useInvalidateProjects();
+  return useMutation<unknown, ApiError, { projectId: string; action: "restart" | "stop" | "start" }>({
+    mutationFn: ({ projectId, action }) => api(`/projects/${projectId}/actions`, { method: "POST", body: { action } }),
+    onSettled: inv,
+  });
+}
+
+export function useSaveEnv(projectId: string) {
+  const inv = useInvalidateProjects();
+  const qc = useQueryClient();
+  return useMutation<
+    { versionId: string | null; deploymentId: string | null },
+    ApiError,
+    { vars: EnvInputVar[]; groupIds?: string[]; redeploy?: boolean }
+  >({
+    mutationFn: (body) => api(`/projects/${projectId}/env`, { method: "PUT", body }),
+    onSuccess: () => {
+      inv();
+      void qc.invalidateQueries({ queryKey: ["env", projectId] });
+      void qc.invalidateQueries({ queryKey: ["env-versions", projectId] });
+    },
+  });
+}
+
+// ───────────── GitHub ─────────────
+
+export function useGithubSettings() {
+  return useQuery({ queryKey: ["github"], queryFn: () => api<GithubSettings>("/settings/github") });
+}
+
+export function useSaveGithubToken() {
+  const qc = useQueryClient();
+  return useMutation<GithubSettings, ApiError, string | null>({
+    mutationFn: (token) =>
+      token === null
+        ? api<GithubSettings>("/settings/github", { method: "DELETE" })
+        : api<GithubSettings>("/settings/github", { method: "PUT", body: { token } }),
+    onSuccess: (data) => {
+      qc.setQueryData(["github"], data);
+      void qc.invalidateQueries({ queryKey: ["github-repos"] });
+    },
+  });
+}
+
+export function useGithubRepos(enabled: boolean) {
+  return useQuery({
+    queryKey: ["github-repos"],
+    queryFn: () => api<GithubRepo[]>("/github/repos"),
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+// ───────────── Environment ─────────────
+
+export type EnvScopeRef = { kind: "project"; id: string } | { kind: "group"; id: string };
+const scopeBase = (s: EnvScopeRef) => (s.kind === "project" ? `/projects/${s.id}` : `/env-groups/${s.id}`);
+
+export function useEnv(scope: EnvScopeRef) {
+  return useQuery({ queryKey: ["env", scope.id], queryFn: () => api<EnvDto>(`${scopeBase(scope)}/env`) });
+}
+
+export function useEnvVersions(scope: EnvScopeRef) {
+  return useQuery({ queryKey: ["env-versions", scope.id], queryFn: () => api<EnvVersionDto[]>(`${scopeBase(scope)}/env/versions`) });
+}
+
+export function useEnvVersion(scope: EnvScopeRef, versionId: string | null) {
+  return useQuery({
+    queryKey: ["env-version", scope.id, versionId],
+    queryFn: () => api<EnvVersionDetail>(`${scopeBase(scope)}/env/versions/${versionId}`),
+    enabled: !!versionId,
+  });
+}
+
+type EnvSaveResult = { versionId: string | null; deploymentId: string | null; summary: EnvVersionDto["summary"] };
+
+function useEnvInvalidate(scope: EnvScopeRef) {
+  const qc = useQueryClient();
+  const inv = useInvalidateProjects();
+  return () => {
+    inv();
+    void qc.invalidateQueries({ queryKey: ["env"] });
+    void qc.invalidateQueries({ queryKey: ["env-versions", scope.id] });
+    void qc.invalidateQueries({ queryKey: ["env-groups"] });
+  };
+}
+
+export function useSaveEnvScope(scope: EnvScopeRef) {
+  const inv = useEnvInvalidate(scope);
+  return useMutation<EnvSaveResult, ApiError, EnvSaveInput>({
+    mutationFn: (body) => api<EnvSaveResult>(`${scopeBase(scope)}/env`, { method: "PUT", body }),
+    onSuccess: inv,
+  });
+}
+
+export function useRestoreEnv(scope: EnvScopeRef) {
+  const inv = useEnvInvalidate(scope);
+  return useMutation<EnvSaveResult, ApiError, { versionId: string; redeploy?: boolean }>({
+    mutationFn: ({ versionId, redeploy }) =>
+      api<EnvSaveResult>(`${scopeBase(scope)}/env/restore/${versionId}`, { method: "POST", body: { redeploy: !!redeploy } }),
+    onSuccess: inv,
+  });
+}
+
+export function revealEnv(scope: EnvScopeRef, key: string, versionId?: string) {
+  return api<{ value: string }>("/env/reveal", {
+    method: "POST",
+    body: { scope: scope.kind === "project" ? { projectId: scope.id } : { envGroupId: scope.id }, key, versionId },
+  }).then((r) => r.value);
+}
+
+export function useEnvGroups() {
+  return useQuery({ queryKey: ["env-groups"], queryFn: () => api<EnvGroupDto[]>("/env-groups") });
+}
+
+export function useEnvGroup(id: string | undefined) {
+  return useQuery({ queryKey: ["env-groups", id], queryFn: () => api<EnvGroupDto>(`/env-groups/${id}`), enabled: !!id });
+}
+
+export function useEnvGroupMutations() {
+  const qc = useQueryClient();
+  const inv = () => void qc.invalidateQueries({ queryKey: ["env-groups"] });
+  return {
+    create: useMutation<EnvGroupDto, ApiError, { name: string; description?: string }>({
+      mutationFn: (body) => api<EnvGroupDto>("/env-groups", { method: "POST", body }),
+      onSuccess: inv,
+    }),
+    update: useMutation<EnvGroupDto, ApiError, { id: string; name?: string; description?: string }>({
+      mutationFn: ({ id, ...body }) => api<EnvGroupDto>(`/env-groups/${id}`, { method: "PATCH", body }),
+      onSuccess: inv,
+    }),
+    remove: useMutation<unknown, ApiError, string>({
+      mutationFn: (id) => api(`/env-groups/${id}`, { method: "DELETE" }),
+      onSuccess: inv,
+    }),
+  };
+}
+
+// ───────────── Docker ─────────────
+
+export function useContainers(project?: string) {
+  return useQuery({
+    queryKey: ["containers", project ?? "all"],
+    queryFn: () => api<ContainerDto[]>(`/containers${project ? `?project=${encodeURIComponent(project)}` : ""}`),
+    refetchInterval: 10_000,
+  });
+}
+
+function useDockerInvalidate() {
+  const qc = useQueryClient();
+  const inv = useInvalidateProjects();
+  return () => {
+    inv();
+    for (const k of ["containers", "images", "volumes", "networks", "disk"]) void qc.invalidateQueries({ queryKey: [k] });
+  };
+}
+
+export function useContainerAction() {
+  const inv = useDockerInvalidate();
+  return useMutation<unknown, ApiError, { ids: string[]; action: ContainerAction }>({
+    mutationFn: async ({ ids, action }) => {
+      const results = await Promise.allSettled(ids.map((id) => api(`/containers/${id}/${action}`, { method: "POST" })));
+      const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (failed.length) throw failed[0]!.reason as ApiError;
+    },
+    onSettled: inv,
+  });
+}
+
+export function useImages() {
+  return useQuery({ queryKey: ["images"], queryFn: () => api<ImagesResponse>("/images") });
+}
+
+export function useImageMutations() {
+  const inv = useDockerInvalidate();
+  return {
+    remove: useMutation<unknown, ApiError, { id: string; force?: boolean }>({
+      mutationFn: ({ id, force }) => api(`/images/${encodeURIComponent(id)}${force ? "?force=true" : ""}`, { method: "DELETE" }),
+      onSuccess: inv,
+    }),
+    pull: useMutation<unknown, ApiError, string>({
+      mutationFn: (ref) => api("/images/pull", { method: "POST", body: { ref } }),
+      onSuccess: inv,
+    }),
+  };
+}
+
+export function useVolumes() {
+  return useQuery({ queryKey: ["volumes"], queryFn: () => api<VolumeDto[]>("/volumes") });
+}
+
+export function useNetworks() {
+  return useQuery({ queryKey: ["networks"], queryFn: () => api<NetworkDto[]>("/networks") });
+}
+
+export function useDiskUsage() {
+  return useQuery({ queryKey: ["disk"], queryFn: () => api<DiskUsageDto>("/system/df") });
+}
+
+export function useDockerDelete() {
+  const inv = useDockerInvalidate();
+  return useMutation<unknown, ApiError, { kind: "volumes" | "networks"; id: string }>({
+    mutationFn: ({ kind, id }) => api(`/${kind}/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    onSuccess: inv,
+  });
+}
+
+export function usePrune() {
+  const inv = useDockerInvalidate();
+  return useMutation<{ removed: number; reclaimed: number }, ApiError, PruneCategory>({
+    mutationFn: (category) => api("/system/prune", { method: "POST", body: { category } }),
+    onSuccess: inv,
+  });
+}
+
+export function useGeneralSettings() {
+  return useQuery({ queryKey: ["settings-general"], queryFn: () => api<GeneralSettings>("/settings/general") });
+}
+
+export function useSaveGeneralSettings() {
+  const qc = useQueryClient();
+  return useMutation<GeneralSettings, ApiError, Partial<GeneralSettings>>({
+    mutationFn: (body) => api<GeneralSettings>("/settings/general", { method: "PUT", body }),
+    onSuccess: (d) => qc.setQueryData(["settings-general"], d),
+  });
+}
+
+// ───────────── Metrics ─────────────
+
+export function useHostMetrics(range: MetricsRange) {
+  return useQuery({
+    queryKey: ["metrics-host", range],
+    queryFn: () => api<HostSeries>(`/metrics/host?range=${range}`),
+    refetchInterval: range === "1h" ? false : 60_000,
+  });
+}
+
+export function useProjectMetrics(projectId: string, range: MetricsRange) {
+  return useQuery({
+    queryKey: ["metrics-project", projectId, range],
+    queryFn: () => api<ContainerSeries>(`/metrics/containers?project=${encodeURIComponent(projectId)}&range=${range}`),
+    refetchInterval: range === "1h" ? 10_000 : 60_000,
+  });
+}
+
+export function useTopConsumers() {
+  return useQuery({ queryKey: ["metrics-top"], queryFn: () => api<{ cpu: TopConsumer[]; mem: TopConsumer[] }>("/metrics/top"), refetchInterval: 10_000 });
+}
+
+// ───────────── Cleanup ─────────────
+
+export function useCleanupPolicy() {
+  return useQuery({ queryKey: ["cleanup-policy"], queryFn: () => api<CleanupPolicyDto>("/cleanup/policy") });
+}
+
+export function useSaveCleanupPolicy() {
+  const qc = useQueryClient();
+  return useMutation<CleanupPolicyDto, ApiError, CleanupPolicyInput>({
+    mutationFn: (body) => api<CleanupPolicyDto>("/cleanup/policy", { method: "PUT", body }),
+    onSuccess: (d) => qc.setQueryData(["cleanup-policy"], d),
+  });
+}
+
+export function useCleanupDryRun() {
+  return useMutation<CleanupPlan, ApiError, CleanupPolicyInput | undefined>({
+    mutationFn: (policy) => api<CleanupPlan>("/cleanup/dry-run", { method: "POST", body: policy ?? {} }),
+  });
+}
+
+export function useCleanupRun() {
+  const qc = useQueryClient();
+  return useMutation<CleanupRunDto, ApiError, void>({
+    mutationFn: () => api<CleanupRunDto>("/cleanup/run", { method: "POST" }),
+    onSuccess: () => {
+      for (const k of ["cleanup-history", "images", "disk", "containers"]) void qc.invalidateQueries({ queryKey: [k] });
+    },
+  });
+}
+
+export function useCleanupHistory() {
+  return useQuery({ queryKey: ["cleanup-history"], queryFn: () => api<CleanupRunDto[]>("/cleanup/history") });
+}
+
+export function useProjectCleanup(projectId: string) {
+  const qc = useQueryClient();
+  const key = ["project-cleanup", projectId];
+  return {
+    query: useQuery({
+      queryKey: key,
+      queryFn: () => api<{ keepSnapshots: number | null; globalKeepSnapshots: number | null }>(`/projects/${projectId}/cleanup-policy`),
+    }),
+    save: useMutation<unknown, ApiError, number | null>({
+      mutationFn: (keepSnapshots) => api(`/projects/${projectId}/cleanup-policy`, { method: "PUT", body: { keepSnapshots } }),
+      onSuccess: () => void qc.invalidateQueries({ queryKey: key }),
+    }),
+  };
+}
+
+// ───────────── Domains ─────────────
+
+export function useProjectDomains(projectId: string) {
+  return useQuery({
+    queryKey: ["domains", projectId],
+    queryFn: () => api<{ publicIp: string | null; domains: DomainDto[] }>(`/projects/${projectId}/domains`),
+    refetchInterval: (q) => (q.state.data?.domains.some((d) => d.cert !== "issued") ? 10_000 : 60_000),
+  });
+}
+
+export function useAllDomains() {
+  return useQuery({
+    queryKey: ["domains", "all"],
+    queryFn: () => api<{ panelDomain: string | null; publicIp: string | null; domains: DomainDto[] }>("/domains"),
+  });
+}
+
+export function useComposeServices(projectId: string) {
+  return useQuery({ queryKey: ["compose-services", projectId], queryFn: () => api<ComposeServiceInfo[]>(`/projects/${projectId}/compose-services`) });
+}
+
+export function useDomainMutations(projectId: string) {
+  const qc = useQueryClient();
+  const inv = () => void qc.invalidateQueries({ queryKey: ["domains"] });
+  return {
+    add: useMutation<{ id: string; proxyError: string | null }, ApiError, { serviceName: string; containerPort: number; hostname: string }>({
+      mutationFn: (body) => api(`/projects/${projectId}/domains`, { method: "POST", body }),
+      onSuccess: inv,
+    }),
+    remove: useMutation<{ proxyError: string | null }, ApiError, string>({
+      mutationFn: (id) => api(`/projects/${projectId}/domains/${id}`, { method: "DELETE" }),
+      onSuccess: inv,
+    }),
+  };
+}
+
+// ───────────── Account security & audit ─────────────
+
+export function useTwoFactor() {
+  return useQuery({ queryKey: ["2fa"], queryFn: () => api<TwoFactorStatus>("/auth/2fa") });
+}
+
+export function useTwoFactorMutations() {
+  const qc = useQueryClient();
+  const inv = () => void qc.invalidateQueries({ queryKey: ["2fa"] });
+  return {
+    setup: useMutation<{ secret: string; otpauthUrl: string }, ApiError, void>({
+      mutationFn: () => api("/auth/2fa/setup", { method: "POST" }),
+    }),
+    enable: useMutation<{ recoveryCodes: string[] }, ApiError, string>({
+      mutationFn: (code) => api("/auth/2fa/enable", { method: "POST", body: { code } }),
+      onSuccess: inv,
+    }),
+    disable: useMutation<unknown, ApiError, { password: string; code: string }>({
+      mutationFn: (body) => api("/auth/2fa/disable", { method: "POST", body }),
+      onSuccess: inv,
+    }),
+  };
+}
+
+export function useChangePassword() {
+  const qc = useQueryClient();
+  return useMutation<{ revokedSessions: number }, ApiError, { currentPassword: string; newPassword: string }>({
+    mutationFn: (body) => api("/auth/password", { method: "POST", body }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["sessions"] }),
+  });
+}
+
+export function useSessions() {
+  return useQuery({ queryKey: ["sessions"], queryFn: () => api<SessionDto[]>("/auth/sessions") });
+}
+
+export function useRevokeOtherSessions() {
+  const qc = useQueryClient();
+  return useMutation<{ revoked: number }, ApiError, void>({
+    mutationFn: () => api("/auth/sessions/revoke-others", { method: "POST" }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["sessions"] }),
+  });
+}
+
+export function useAuditLog(action: string) {
+  return useInfiniteQuery({
+    queryKey: ["audit", action],
+    queryFn: ({ pageParam }) =>
+      api<{ entries: AuditEntryDto[]; nextCursor: string | null }>(
+        `/audit?limit=50${action ? `&action=${encodeURIComponent(action)}` : ""}${pageParam ? `&before=${pageParam}` : ""}`,
+      ),
+    initialPageParam: "" as string,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+}
+
+// ───────────── Sudo mode ─────────────
+
+export interface SudoState {
+  active: boolean;
+  until: string | null;
+  requiresCode: boolean;
+}
+
+export function useSudo() {
+  return useQuery({ queryKey: ["sudo"], queryFn: () => api<SudoState>("/auth/sudo"), refetchInterval: 60_000 });
+}
+
+export function useGrantSudo() {
+  const qc = useQueryClient();
+  return useMutation<SudoState, ApiError, { password: string; code?: string }>({
+    mutationFn: (body) => api<SudoState>("/auth/sudo", { method: "POST", body }),
+    onSuccess: (d) => qc.setQueryData(["sudo"], d),
+  });
+}

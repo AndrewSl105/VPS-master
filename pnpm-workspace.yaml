@@ -1,0 +1,17 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Supply-chain guard: only install versions published at least 14 days ago.
+minimumReleaseAge: 20160
+
+# Packages allowed to run install scripts (native builds / binaries).
+onlyBuiltDependencies:
+  - better-sqlite3
+  - esbuild
+  - "@tailwindcss/oxide"
+
+# dockerode's optional SSH transport; we only use the local socket.
+ignoredBuiltDependencies:
+  - ssh2
+  - cpu-features

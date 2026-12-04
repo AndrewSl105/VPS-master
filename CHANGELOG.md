@@ -1,0 +1,92 @@
+# Changelog
+
+## 0.9.1
+
+- Fix: after a panel update, tabs that were already open crashed with "error loading dynamically imported module" when opening Metrics or Terminal. The app now reloads itself once to pick up the new version.
+- Friendly error page instead of React Router's default developer message.
+- Missing `/assets/*` files return 404 instead of the HTML page.
+
+## 0.9.0 — Terminal
+
+- **Server shell**: a root terminal on the host from the browser (like SSH). Runs as a short-lived privileged helper container that `nsenter`s into the host namespaces and is removed when the session ends.
+  Off by default (Settings → Security → Shell access); enabling it and opening each session require **sudo mode** — re-entering the password (+ 2FA code) — valid for 15 minutes. Max 5 sessions, closed after 1 h without input, opened/closed recorded in the audit log.
+- **Terminal page** (sidebar → Server → Terminal): tabbed sessions — server shell or any running container — that stay connected while switching tabs; status per tab.
+- **Pop-out windows**: open any session in its own browser window (`/terminal/window`), from a tab, a container's ⋯ menu ("Terminal in new window") or the command palette ("Open server shell", "Shell in <container>").
+- Security page warns when the server shell is on but two-factor auth is off.
+
+## 0.8.0 — MCP support
+
+- **MCP server** at `/mcp` (Streamable HTTP, stateless JSON responses; protocol versions 2025-06-18, 2025-03-26, 2024-11-05) so AI assistants can operate the panel.
+- **API tokens** (Settings → API & MCP): scopes `read` / `deploy` / `admin`, optional expiry, shown once, stored hashed, revocable; last-used time.
+- Tools — read: `list_projects`, `get_project`, `list_deployments`, `get_deployment_log`, `list_containers`, `get_container_logs`, `get_server_status`, `list_env_vars`, `cleanup_dry_run`; deploy: `deploy_project`, `rollback_project`, `cancel_deployment`, `project_action`, `container_action`; admin: `set_env_vars`, `run_cleanup`. Tool annotations mark read-only/destructive tools.
+- Secret values are never returned over MCP; logs are masked. Every write is audited with the token name. Origin check against DNS rebinding; rate limited.
+- Settings page shows the endpoint and copy-paste setup for Claude Code and JSON-config clients.
+
+## 0.7.0 — Phase 7: polish and security
+
+- **Two-factor authentication** (TOTP, RFC 6238): setup with QR code and manual key, 10 single-use recovery codes (stored hashed), replay protection, sign-in asks for the code only after the password is correct. Turning it off needs password + code.
+- **Password change** (signs out other sessions), **sessions list** with "Sign out other sessions".
+- **Audit log** page with filters (deploys, env, secret reveals, containers, cleanup, domains, sign-in…) and paging. Secret values never appear in it.
+- **Recovery CLI** inside the container and `install.sh --reset-2fa` / `--reset-password`.
+- Command palette: Deploy / Redeploy / Restart per project, jump to any container, New project.
+- Chart pages and the terminal load on demand (smaller first load; a chart-library failure can't blank the app). Single-line time axes.
+- Old panel images are removable and `install.sh --update` deletes superseded `panel:*` images; only images used by the panel's running containers are protected.
+- Fixes: explicit input widths, filter layout on list pages, audit filter for actions with digits.
+
+## 0.6.0 — Phase 6: cleanup and domains
+
+- **Cleanup** page: cron schedule with presets and a human preview ("Every day at 04:00", time zone from Settings), rules for dangling images, N rollback snapshots per project (project override in project Settings), stopped containers older than X days (outside panel and running compose projects), build cache by age and by size cap, unused images older than X days.
+- **Dry run** shows exactly what would be removed and how much space it frees (also for unsaved policy changes); **Run now** re-plans with the saved policy. History lists every run with removed items, bytes and errors.
+- Snapshot retention also runs right after each successful deploy. Never touched: volumes, the panel and Caddy, images used by any container.
+- **Domains** (project tab + Settings → Domains): pick service and port (hints from compose `ports`/`expose`), enter a hostname; the panel attaches the service to `panel_proxy` (also via the deploy override, so redeploys keep it) and pushes the full Caddy config through the admin API. Shows certificate status (served cert checked via SNI) and whether DNS points at this server.
+- Caddy admin API moved to a unix socket shared only with the panel (project containers on `panel_proxy` can't reach it); Caddy runs with `--resume`. `install.sh --update` resets a stale pre-socket autosave.
+
+## 0.5.0 — Phase 5: metrics
+
+- Metrics store in SQLite: host samples every 5 s and container samples every 10 s; rollups to 1-minute (kept 24 h) and 15-minute (kept 30 days) averages; raw data kept 1 h; old rows pruned every minute.
+- **Server** page (sidebar → Metrics): live KPI tiles, charts for CPU, memory, disk and network with 1h / 24h / 7d / 30d ranges, live updates over WebSocket in the 1h view, chart ⇄ table toggle, crosshair with live value readout. Top 5 containers by CPU and by RAM.
+- Project **Metrics** tab: CPU and memory by service (validated categorical palette, fixed order, >7 services fold into "other"), project network, per-service avg/max table.
+- Alerts: disk > 85 % or RAM > 90 % for more than 5 minutes opens an alert (badge in the top bar) and resolves itself when it clears.
+- Lighter container stats collector (full inspect once a minute).
+
+## 0.4.0 — Phase 4: Docker management
+
+- Project **Containers** tab and global **Containers** page (grouped by project, Unmanaged, System; filters by status, project, search): status + uptime, image, ports, live CPU/RAM (10 s `docker stats` collector), restart count; Start / Stop / Restart / Kill / Remove per row and in bulk; cards on narrow screens.
+- **Logs** drawer and project Logs tab: live stream over WebSocket, tail 100/500/2000, follow, search with highlight, download; known secrets masked.
+- **Inspect** drawer: JSON with search; env values of secrets (panel-known or secret-looking names) are masked server-side.
+- **Terminal** (xterm.js, `docker exec` bash/sh): off by default, toggle in Settings → Security; same-origin check; each session audited.
+- **Images** (total + reclaimable from `docker system df`, used-by, dangling / unused / rollback-snapshot / system badges, remove, pull), **Volumes** (size, attached containers, delete only unused, typed confirmation), **Networks** (view, remove unused custom ones), **Disk usage** (images, containers, volumes, build cache with per-category cleanup).
+- The panel's own containers and Caddy's certificate volume are protected from stop/remove/prune.
+- Settings → Security: web terminal switch and time zone.
+- Project cards show summed container CPU with a sparkline.
+
+## 0.3.0 — Phase 3: environment
+
+- Environment tab: table editor with click-to-edit cells (Enter keeps, Esc cancels), Add variable, per-row secret toggle, delete/undo, and multi-line .env paste into any name field.
+- Table / Raw toggle; Raw is a highlighted .env editor with validation (bad lines, duplicate keys). Hidden secrets appear as •••••• and keep their stored value if left untouched.
+- Changes accumulate as a draft with a sticky bar (N changes — Discard / Save / Save & Redeploy) and a review diff (added / changed / removed; secret values masked).
+- Secrets are never sent to the browser: saves reference unseen values with `keep`; `/api/env/reveal` is the only way to read one and is audited.
+- Version history per project and group with masked diffs and Restore (optionally Restore & Redeploy).
+- Environment Groups: create, rename, delete (blocked while attached), same editor and history; attach to projects (multi-select) — group vars show read-only in the project table with a badge, overridden ones struck through.
+- Fixes: empty JSON bodies accepted as `{}`; drizzle migration 0001 uses ADD COLUMN.
+
+## 0.2.0 — Phase 2: deploys
+
+- Projects: 3-step wizard (repo + access, compose path with "Test connection", optional .env paste → Create & Deploy).
+- Access: per-repo ed25519 deploy keys (generated with ssh-keygen, private key encrypted), global GitHub token with repository picker, or public repos. Tokens are passed via env, never argv or .git/config.
+- Deploy pipeline with per-project queue: fetch/checkout (cached clone) → .env (groups + project, 600) → `compose build --pull` → snapshot tags `<slug>-<service>:<sha7>` → `up -d --remove-orphans` pinned to the snapshot → health check (healthy / stable running / one-off exit 0). Step timings, failing container log tail, clear failed step.
+- Live deploy logs over WebSocket (backlog + stream), known secrets masked, ANSI stripped, download.
+- History with Rollback to any successful deploy (snapshot images + the exact env that was live, no rebuild). Redeploy without pull, cancel queued/running deploys, interrupted deploys marked failed on restart.
+- GitHub push webhook with `X-Hub-Signature-256` verification; branch filter; auto-deploy toggle; secret reveal (audited) and rotation.
+- Project actions: restart / start / stop all; delete with name confirmation and optional volume/image removal.
+- Overview and project pages use real data. Host KPIs (CPU, RAM, disk, network) are now live from the host's /proc.
+- Compose and git run with a clean environment so panel secrets can never leak into interpolation.
+
+## 0.1.0 — Phase 1: scaffold
+
+- pnpm monorepo: `apps/web` (React 19, Vite, Tailwind 4), `apps/api` (Fastify 5, Drizzle + SQLite), `packages/shared` (zod schemas and types).
+- Design tokens as CSS variables (light theme; dark-ready) and base components: Button, IconButton, Badge, Card / CreateCard, Input / Field, Table, Tabs, Modal / ConfirmDialog, Toast, Sparkline, KpiTile, Skeleton, EmptyState, Sidebar, Topbar, CommandPalette (⌘K).
+- Auth: first-run admin setup (registration closes after), argon2id passwords, httpOnly + SameSite=Strict session cookie, per-session CSRF token, login rate limit (5 / 15 min per IP), audit entries for setup/login/logout.
+- Full DB schema and first migration (all tables for later phases).
+- Overview page: real server identity (hostname, OS, cores, RAM, uptime); KPIs and projects are sample data until Phases 2 and 5.
+- Docker image (multi-stage), `docker-compose.yml` (panel + Caddy with automatic HTTPS), `install.sh` (Docker install, secrets, domain/ACME, port & DNS preflight, `--update`).
