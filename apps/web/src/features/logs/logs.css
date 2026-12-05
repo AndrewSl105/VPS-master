@@ -1,0 +1,46 @@
+/* Dark log viewer. Everything is scoped under .lv so the light app theme is untouched. */
+.lv {
+  color-scheme: dark;
+}
+.lv :focus-visible {
+  outline: 2px solid #a78bfa;
+  outline-offset: -2px;
+}
+.lv input::placeholder {
+  color: #8a8a8a;
+}
+.lv-row {
+  background: var(--row-bg, #0a0a0a);
+}
+.lv-row:hover {
+  background: color-mix(in srgb, var(--row-bg, #0a0a0a), #fff 7%);
+}
+.lv-row[aria-current="true"] {
+  background: #1e1533;
+  box-shadow: inset 3px 0 0 #a78bfa;
+}
+.lv mark {
+  background: #fde68a;
+  color: #0a0a0a;
+  border-radius: 2px;
+}
+.lv-scroll {
+  scrollbar-color: #404040 #0a0a0a;
+}
+@keyframes lv-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(74 222 128 / 0.6);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgb(74 222 128 / 0);
+  }
+}
+.lv-pulse {
+  animation: lv-pulse 1.8s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lv-pulse {
+    animation: none;
+  }
+}

@@ -15,7 +15,7 @@
     "dev:api": "pnpm --filter @panel/api dev",
     "dev:web": "pnpm --filter @panel/web dev",
     "db:generate": "pnpm --filter @panel/api db:generate",
-    "test": "pnpm -r test"
+    "test": "pnpm -r --if-present test"
   },
   "devDependencies": {
     "@eslint/js": "^9.30.0",

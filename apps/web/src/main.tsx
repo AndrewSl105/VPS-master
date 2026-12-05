@@ -20,10 +20,10 @@ import {
   ImagesPage,
   NetworksPage,
   ProjectContainersTab,
-  ProjectLogsTab,
   VolumesPage,
 } from "./features/docker/DockerPages";
 import { SecurityPage } from "./features/settings/SecurityPage";
+import { ProjectLogsTab } from "./features/logs/ProjectLogsTab";
 import { Skeleton } from "./ui/Feedback";
 
 // Chart pages (uPlot) load on demand: smaller initial bundle, and a chart-library failure can't blank the app.

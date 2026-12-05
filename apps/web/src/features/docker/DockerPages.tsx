@@ -27,7 +27,6 @@ import { useToast } from "../../ui/Toast";
 import { useProjectContext } from "../projects/ProjectLayout";
 import { usePrune } from "../../api/hooks";
 import { ContainerTable } from "./ContainerTable";
-import { LogsPanel } from "./LogsPanel";
 
 const H1 = ({ children }: { children: ReactNode }) => <h1 className="text-[40px] leading-tight font-semibold tracking-[-0.02em]">{children}</h1>;
 
@@ -57,36 +56,6 @@ export function ProjectContainersTab() {
       </p>
       <ContainerTable containers={data} />
     </>
-  );
-}
-
-export function ProjectLogsTab() {
-  const { project } = useProjectContext();
-  const { data, isPending } = useContainers(project.slug);
-  const [picked, setPicked] = useState<string | null>(null);
-  if (isPending) return <Skeleton className="h-96" />;
-  if (!data?.length) return <EmptyState title="No containers yet. Logs appear once the project is deployed." />;
-  const current = data.find((c) => c.id === picked) ?? data.find((c) => c.state === "running") ?? data[0]!;
-  return (
-    <div>
-      <div className="mb-3 flex flex-wrap items-center gap-2" role="tablist" aria-label="Service">
-        {data.map((c) => (
-          <button
-            key={c.id}
-            role="tab"
-            aria-selected={c.id === current.id}
-            onClick={() => setPicked(c.id)}
-            className={cn("h-8 cursor-pointer border-[1.5px] px-3 text-[13px] font-medium", c.id === current.id ? "border-line bg-fg text-bg" : "border-line-soft hover:border-line")}
-          >
-            {c.service ?? c.name}
-            {c.state !== "running" && <span className="ml-1.5 font-mono text-[11px] opacity-70">({c.state})</span>}
-          </button>
-        ))}
-      </div>
-      <div className="h-[min(640px,70vh)] border-strong">
-        <LogsPanel key={current.id} containerId={current.id} name={current.name} />
-      </div>
-    </div>
   );
 }
 

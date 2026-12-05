@@ -22,6 +22,7 @@ import { webhookRoutes } from "./modules/webhooks/routes";
 import { dockerRoutes } from "./modules/docker/routes";
 import { containerStats } from "./modules/docker/stats";
 import { dockerWsRoutes } from "./modules/docker/ws";
+import { projectLogsWsRoutes } from "./modules/docker/project-logs";
 import { settingsRoutes } from "./modules/settings/routes";
 import { metricsRoutes, metricsWsRoutes } from "./modules/metrics/routes";
 import { startMetricsStore } from "./modules/metrics/store";
@@ -103,6 +104,7 @@ async function main() {
   await app.register(mcpRoutes); // /mcp (bearer-token auth, not session)
   await app.register(deployWsRoutes); // /ws/...
   await app.register(dockerWsRoutes); // /ws/...
+  await app.register(projectLogsWsRoutes); // /ws/projects/:slug/logs
   await app.register(hostTerminalRoutes); // /ws/host/terminal
 
   deployQueue.setLogger(app.log);
