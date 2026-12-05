@@ -1,4 +1,4 @@
-import { lazy, type ComponentType } from "react";
+import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 
 const KEY = "panel.chunk-reload-at";
 
@@ -32,10 +32,13 @@ export function reloadForNewVersion(): boolean {
  * React.lazy for a named export, with recovery: if the chunk no longer exists (the panel was
  * updated while this tab was open), reload the page once instead of crashing.
  */
-export function lazyNamed<M, K extends keyof M>(factory: () => Promise<M>, name: K) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- same constraint as React's own lazy()
+type AnyComponent = ComponentType<any>;
+
+export function lazyNamed<M extends Record<K, AnyComponent>, K extends keyof M>(factory: () => Promise<M>, name: K): LazyExoticComponent<M[K]> {
   return lazy(() =>
     factory().then(
-      (m) => ({ default: m[name] as unknown as ComponentType }),
+      (m) => ({ default: m[name] }),
       (err: unknown) => {
         if (isChunkLoadError(err) && reloadForNewVersion()) return new Promise<never>(() => {});
         throw err;

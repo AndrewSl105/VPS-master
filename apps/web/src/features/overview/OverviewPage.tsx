@@ -8,6 +8,7 @@ import { Icon } from "../../ui/Icon";
 import { KpiGrid, KpiTile } from "../../ui/KpiTile";
 import { Sparkline } from "../../ui/Sparkline";
 import { HealthBadge } from "../projects/status";
+import { ExposureWarnings } from "../docker/Exposure";
 
 export function OverviewPage() {
   const { data, isPending, isError } = useOverview();
@@ -37,6 +38,8 @@ export function OverviewPage() {
           <Kpis kpi={data.kpi} cores={data.server.cpuCores} />
         )}
       </div>
+
+      <ExposureWarnings className="mt-6" />
 
       <div className="mt-12 flex flex-wrap items-baseline justify-between gap-4 border-b border-line-soft pb-3">
         <h2 className="text-[22px] font-semibold">Projects</h2>

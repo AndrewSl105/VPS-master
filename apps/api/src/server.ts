@@ -27,11 +27,12 @@ import { metricsRoutes, metricsWsRoutes } from "./modules/metrics/routes";
 import { startMetricsStore } from "./modules/metrics/store";
 import { cleanupRoutes, startCleanupScheduler } from "./modules/cleanup/routes";
 import { startCaddySync } from "./modules/domains/caddy";
+import { startDomainMonitor } from "./modules/domains/monitor";
 import { domainRoutes } from "./modules/domains/routes";
 import { auditRoutes } from "./modules/audit/routes";
 import { mcpRoutes } from "./modules/mcp/server";
 import { tokenRoutes } from "./modules/tokens/routes";
-import { hostTerminalRoutes } from "./modules/docker/host-terminal";
+import { hostTerminalRoutes, removeOrphanHostShells } from "./modules/docker/host-terminal";
 
 async function main() {
   runMigrations();
@@ -111,6 +112,8 @@ async function main() {
   startMetricsStore();
   startCleanupScheduler(app.log);
   startCaddySync(app.log);
+  startDomainMonitor(app.log);
+  void removeOrphanHostShells(app.log);
 
   const webDist = config.WEB_DIST && fs.existsSync(path.join(config.WEB_DIST, "index.html")) ? config.WEB_DIST : null;
   if (webDist) {

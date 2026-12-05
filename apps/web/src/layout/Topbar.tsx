@@ -83,11 +83,12 @@ export function Topbar({ onOpenPalette, onOpenMenu }: { onOpenPalette: () => voi
 
       {alerts.length > 0 && (
         <Link
-          to="/metrics"
+          to={alerts.some((a) => a.kind.startsWith("domain") || a.kind === "cert_expiring") ? "/settings/domains" : "/metrics"}
+          title={alerts.map((a) => a.message).join("\n")}
           className="hidden h-7 items-center gap-1.5 rounded-xs bg-building-bg px-2.5 text-xs font-medium text-building-fg no-underline sm:inline-flex"
         >
           <Icon name="alert" size={12} />
-          {alerts.map((a) => `${a.kind === "disk" ? "Disk" : "RAM"} ${Math.round(a.value)}%`).join(" · ")}
+          {alerts.length === 1 ? alerts[0]!.message : `${alerts.length} alerts`}
         </Link>
       )}
 

@@ -1,7 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import tls from "node:tls";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { db } from "../../db/client";
 import { domains, projects } from "../../db/schema";
@@ -41,41 +41,98 @@ function admin(method: string, path: string, body?: unknown): Promise<{ status: 
 
 export const caddyAvailable = () => fs.existsSync(CADDY_SOCKET);
 
-/** Full Caddy JSON config: the panel itself + every project domain. */
-export function buildCaddyConfig() {
-  const panelDomain = process.env.PANEL_DOMAIN;
-  const email = process.env.ACME_EMAIL;
-  const rows = db
-    .select({ hostname: domains.hostname, service: domains.serviceName, port: domains.containerPort, slug: projects.slug })
-    .from(domains)
-    .innerJoin(projects, eq(projects.id, domains.projectId))
-    .orderBy(asc(domains.hostname))
-    .all();
+export interface RouteDomain {
+  hostname: string;
+  /** host:port Caddy proxies to. */
+  dial: string;
+  maxBodyMb?: number | null;
+  readTimeoutSec?: number | null;
+  writeTimeoutSec?: number | null;
+  redirectWww?: boolean;
+  /** www.<host> passed its own DNS check (only then is it routed and certified). */
+  wwwDnsOk?: boolean;
+  basicAuthUser?: string | null;
+  basicAuthHash?: string | null;
+}
 
+const NS = 1_000_000_000;
+
+/**
+ * Pure: full Caddy JSON config. The panel's own site is always the first route; only the domains passed
+ * in get routes (callers pass active ones), so Caddy requests certificates only for those hostnames.
+ * reverse_proxy keeps the original Host and adds X-Forwarded-For/Proto/Host (Caddy defaults) — S3
+ * presigned URLs depend on Host, so no header rewriting here.
+ */
+export function buildCaddyConfigFrom(input: { panelDomain?: string | null; email?: string | null; domains: RouteDomain[] }) {
+  const { panelDomain, email } = input;
   const securityHeaders = { handler: "headers", response: { set: { "Strict-Transport-Security": ["max-age=31536000"] }, delete: ["Server"] } };
   const encode = { handler: "encode", encodings: { zstd: {}, gzip: {} } };
-  const route = (host: string, dial: string) => ({
-    match: [{ host: [host] }],
-    handle: [{ handler: "subroute", routes: [{ handle: [securityHeaders, encode, { handler: "reverse_proxy", upstreams: [{ dial }] }] }] }],
-    terminal: true,
-  });
+  const site = (host: string, handle: unknown[]) => ({ match: [{ host: [host] }], handle: [{ handler: "subroute", routes: [{ handle }] }], terminal: true });
 
-  const routes = [
-    ...(panelDomain ? [route(panelDomain, "panel:8080")] : []),
-    ...rows.filter((r) => r.hostname !== panelDomain).map((r) => route(r.hostname, `${proxyAlias(r.slug, r.service)}:${r.port}`)),
-  ];
+  const proxy = (d: RouteDomain) => {
+    const handle: unknown[] = [securityHeaders, encode];
+    if (d.maxBodyMb) handle.push({ handler: "request_body", max_size: Math.round(d.maxBodyMb * 1_000_000) });
+    if (d.basicAuthUser && d.basicAuthHash) {
+      handle.push({
+        handler: "authentication",
+        providers: { http_basic: { accounts: [{ username: d.basicAuthUser, password: d.basicAuthHash }], hash: { algorithm: "bcrypt" }, hash_cache: {} } },
+      });
+    }
+    const rp: Record<string, unknown> = { handler: "reverse_proxy", upstreams: [{ dial: d.dial }] };
+    if (d.readTimeoutSec || d.writeTimeoutSec) {
+      rp.transport = {
+        protocol: "http",
+        ...(d.readTimeoutSec ? { read_timeout: d.readTimeoutSec * NS } : {}),
+        ...(d.writeTimeoutSec ? { write_timeout: d.writeTimeoutSec * NS } : {}),
+      };
+    }
+    handle.push(rp);
+    return site(d.hostname, handle);
+  };
+  const wwwRedirect = (d: RouteDomain) =>
+    site(`www.${d.hostname}`, [{ handler: "static_response", status_code: 301, headers: { Location: [`https://${d.hostname}{http.request.uri}`] } }]);
+
+  const routes: unknown[] = [];
+  if (panelDomain) routes.push(site(panelDomain, [securityHeaders, encode, { handler: "reverse_proxy", upstreams: [{ dial: "panel:8080" }] }]));
+  for (const d of [...input.domains].sort((a, b) => a.hostname.localeCompare(b.hostname))) {
+    if (d.hostname === panelDomain) continue;
+    if (d.redirectWww && d.wwwDnsOk) routes.push(wwwRedirect(d));
+    routes.push(proxy(d));
+  }
 
   return {
     admin: { listen: `unix/${CADDY_SOCKET}` },
     apps: {
       http: { servers: { srv0: { listen: [":443"], routes } } },
-      tls: {
-        automation: {
-          policies: [{ issuers: [{ module: "acme", ...(email ? { email } : {}) }] }],
-        },
-      },
+      tls: { automation: { policies: [{ issuers: [{ module: "acme", ...(email ? { email } : {}) }] }] } },
     },
   };
+}
+
+/** Config from the database: only domains whose DNS is ready (active) or already routed (error). */
+export function buildCaddyConfig() {
+  const rows = db
+    .select({ d: domains, slug: projects.slug })
+    .from(domains)
+    .innerJoin(projects, eq(projects.id, domains.projectId))
+    .where(inArray(domains.status, ["active", "error"]))
+    .orderBy(asc(domains.hostname))
+    .all();
+  return buildCaddyConfigFrom({
+    panelDomain: process.env.PANEL_DOMAIN,
+    email: process.env.ACME_EMAIL,
+    domains: rows.map(({ d, slug }) => ({
+      hostname: d.hostname,
+      dial: `${proxyAlias(slug, d.serviceName)}:${d.containerPort}`,
+      maxBodyMb: d.maxBodyMb,
+      readTimeoutSec: d.readTimeoutSec,
+      writeTimeoutSec: d.writeTimeoutSec,
+      redirectWww: d.redirectWww,
+      wwwDnsOk: d.wwwDnsOk,
+      basicAuthUser: d.basicAuthUser,
+      basicAuthHash: d.basicAuthHash,
+    })),
+  });
 }
 
 let lastPushed = "";
@@ -115,10 +172,12 @@ export function startCaddySync(log: FastifyBaseLogger) {
 
 /** Connect running containers of a service to panel_proxy (with its alias) right away. */
 export async function attachServiceToProxy(slug: string, service: string) {
-  const list = await docker.listContainers({
+  const list = await docker
+    .listContainers({
     all: true,
-    filters: { label: [`${COMPOSE_PROJECT_LABEL}=${slug}`, `${COMPOSE_SERVICE_LABEL}=${service}`] },
-  });
+      filters: { label: [`${COMPOSE_PROJECT_LABEL}=${slug}`, `${COMPOSE_SERVICE_LABEL}=${service}`] },
+    })
+    .catch(() => []); // best effort: the next deploy attaches it via the compose override anyway
   const net = docker.getNetwork(PROXY_NETWORK);
   for (const c of list) {
     if (c.NetworkSettings?.Networks?.[PROXY_NETWORK]) continue;

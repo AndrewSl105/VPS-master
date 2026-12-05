@@ -10,6 +10,10 @@ import {
   type CleanupRunDto,
   type ComposeServiceInfo,
   type DomainDto,
+  type DomainInput,
+  type DomainUpdate,
+  type DnsCheckResult,
+  type ExposureReport,
   type ContainerAction,
   type ContainerSeries,
   type HostSeries,
@@ -493,18 +497,23 @@ export function useProjectCleanup(projectId: string) {
 
 // ───────────── Domains ─────────────
 
+type DomainsResponse = { publicIp: string | null; publicIpv6: string | null; domains: DomainDto[] };
+
+const settling = (d?: DomainsResponse) => d?.domains.some((x) => x.status === "pending_dns" || (x.status === "active" && x.cert !== "issued"));
+
 export function useProjectDomains(projectId: string) {
   return useQuery({
     queryKey: ["domains", projectId],
-    queryFn: () => api<{ publicIp: string | null; domains: DomainDto[] }>(`/projects/${projectId}/domains`),
-    refetchInterval: (q) => (q.state.data?.domains.some((d) => d.cert !== "issued") ? 10_000 : 60_000),
+    queryFn: () => api<DomainsResponse>(`/projects/${projectId}/domains`),
+    refetchInterval: (q) => (settling(q.state.data) ? 10_000 : 60_000),
   });
 }
 
 export function useAllDomains() {
   return useQuery({
     queryKey: ["domains", "all"],
-    queryFn: () => api<{ panelDomain: string | null; publicIp: string | null; domains: DomainDto[] }>("/domains"),
+    queryFn: () => api<DomainsResponse & { panelDomain: string | null }>("/domains"),
+    refetchInterval: (q) => (settling(q.state.data) ? 10_000 : 60_000),
   });
 }
 
@@ -512,19 +521,37 @@ export function useComposeServices(projectId: string) {
   return useQuery({ queryKey: ["compose-services", projectId], queryFn: () => api<ComposeServiceInfo[]>(`/projects/${projectId}/compose-services`) });
 }
 
+type DomainWriteResult = { domain: DomainDto; dns?: DnsCheckResult; proxyError: string | null };
+
 export function useDomainMutations(projectId: string) {
   const qc = useQueryClient();
   const inv = () => void qc.invalidateQueries({ queryKey: ["domains"] });
   return {
-    add: useMutation<{ id: string; proxyError: string | null }, ApiError, { serviceName: string; containerPort: number; hostname: string }>({
+    add: useMutation<DomainWriteResult, ApiError, DomainInput>({
       mutationFn: (body) => api(`/projects/${projectId}/domains`, { method: "POST", body }),
       onSuccess: inv,
     }),
+    update: useMutation<DomainWriteResult, ApiError, { id: string } & DomainUpdate>({
+      mutationFn: ({ id, ...body }) => api(`/domains/${id}`, { method: "PATCH", body }),
+      onSuccess: inv,
+    }),
     remove: useMutation<{ proxyError: string | null }, ApiError, string>({
-      mutationFn: (id) => api(`/projects/${projectId}/domains/${id}`, { method: "DELETE" }),
+      mutationFn: (id) => api(`/domains/${id}`, { method: "DELETE" }),
+      onSuccess: inv,
+    }),
+    check: useMutation<{ dns: DnsCheckResult; activated: boolean }, ApiError, string>({
+      mutationFn: (id) => api(`/domains/${id}/check`, { method: "POST" }),
       onSuccess: inv,
     }),
   };
+}
+
+export function useExposure(project?: string) {
+  return useQuery({
+    queryKey: ["exposure", project ?? "all"],
+    queryFn: () => api<ExposureReport>(`/security/exposure${project ? `?project=${encodeURIComponent(project)}` : ""}`),
+    refetchInterval: 60_000,
+  });
 }
 
 // ───────────── Account security & audit ─────────────

@@ -174,15 +174,50 @@ export const projectCleanupSchema = z.object({
 
 // ───────────── Domains ─────────────
 
-export const domainSchema = z.object({
-  serviceName: z.string().trim().min(1).max(100).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/, "Invalid service name"),
-  containerPort: z.number().int().min(1).max(65535),
-  hostname: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .regex(HOSTNAME_RE, "Enter a hostname like app.example.com"),
+export const hostnameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(HOSTNAME_RE, "Enter a hostname like app.example.com");
+
+/** Route options. null / false keep the default behaviour (no limit, Caddy default timeouts, no auth). */
+export const domainOptionsSchema = z.object({
+  maxBodyMb: z.number().positive().max(100_000).nullable().optional(),
+  readTimeoutSec: z.number().int().min(1).max(86_400).nullable().optional(),
+  writeTimeoutSec: z.number().int().min(1).max(86_400).nullable().optional(),
+  redirectWww: z.boolean().optional(),
+  /** Set credentials, or null to remove basic auth. Password is hashed (bcrypt) server-side. */
+  basicAuth: z
+    .object({
+      username: z.string().trim().min(1).max(64).regex(/^[^:\s]+$/, "No spaces or colons"),
+      password: z.string().min(8, "At least 8 characters").max(256),
+    })
+    .nullable()
+    .optional(),
 });
+export type DomainOptions = z.infer<typeof domainOptionsSchema>;
+
+/** Preset for object storage (S3 / MinIO): large uploads from browsers, long transfers. */
+export const S3_DOMAIN_PRESET = { maxBodyMb: null, readTimeoutSec: 3600, writeTimeoutSec: 3600 } as const;
+
+export const domainSchema = z
+  .object({
+    serviceName: z.string().trim().min(1).max(100).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/, "Invalid service name"),
+    containerPort: z.number().int().min(1).max(65535),
+    hostname: hostnameSchema,
+  })
+  .extend(domainOptionsSchema.shape);
+export type DomainInput = z.infer<typeof domainSchema>;
+
+export const domainUpdateSchema = z
+  .object({
+    serviceName: z.string().trim().min(1).max(100).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/, "Invalid service name"),
+    containerPort: z.number().int().min(1).max(65535),
+    enabled: z.boolean(),
+  })
+  .partial()
+  .extend(domainOptionsSchema.shape);
+export type DomainUpdate = z.infer<typeof domainUpdateSchema>;
 
 // ───────────── API tokens ─────────────
 

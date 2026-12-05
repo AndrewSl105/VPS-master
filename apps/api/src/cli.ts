@@ -3,6 +3,8 @@
  *   docker exec panel node dist/cli.js users
  *   docker exec panel node dist/cli.js reset-2fa [email]
  *   docker exec -it panel node dist/cli.js reset-password <email>
+ *   docker exec panel node dist/cli.js create-token <name> <read|deploy|admin> [days]
+ *   docker exec panel node dist/cli.js revoke-token <name>
  * (install.sh --reset-2fa / --reset-password wrap these.)
  */
 import crypto from "node:crypto";
@@ -11,6 +13,7 @@ import { db, runMigrations } from "./db/client";
 import { auditLog, sessions, users } from "./db/schema";
 import { ulid } from "./lib/ids";
 import { disableTotp, hashPassword } from "./modules/auth/service";
+import { createToken, listTokens, revokeToken } from "./modules/tokens/service";
 
 function logAudit(action: string, userId: string) {
   db.insert(auditLog).values({ id: ulid(), userId, ip: "cli", action, meta: { via: "cli" } }).run();
@@ -49,8 +52,30 @@ async function main() {
       console.log(`New password for ${u.email}: ${password}\nAll sessions were signed out. Change it in Settings → Security after signing in.`);
       break;
     }
+    case "create-token": {
+      const [, name, scope = "read", days] = process.argv.slice(2);
+      if (!name || !["read", "deploy", "admin"].includes(scope)) {
+        console.error("Usage: create-token <name> <read|deploy|admin> [days]");
+        process.exit(1);
+      }
+      const { token, dto } = createToken(name, scope as "read" | "deploy" | "admin", days ? Number(days) : null);
+      db.insert(auditLog).values({ id: ulid(), ip: "cli", action: "token.create", targetType: "token", targetId: dto.id, meta: { name, scope, via: "cli" } }).run();
+      console.log(token);
+      break;
+    }
+    case "revoke-token": {
+      const t = listTokens().find((x) => x.name === arg || x.id === arg);
+      if (!t) {
+        console.error(`No token ${arg}`);
+        process.exit(1);
+      }
+      revokeToken(t.id);
+      db.insert(auditLog).values({ id: ulid(), ip: "cli", action: "token.revoke", targetType: "token", targetId: t.id, meta: { name: t.name, via: "cli" } }).run();
+      console.log(`Revoked ${t.name}`);
+      break;
+    }
     default:
-      console.log("Usage: node dist/cli.js users | reset-2fa [email] | reset-password <email>");
+      console.log("Usage: node dist/cli.js users | reset-2fa [email] | reset-password <email> | create-token <name> <scope> [days] | revoke-token <name>");
       process.exit(cmd ? 1 : 0);
   }
 }

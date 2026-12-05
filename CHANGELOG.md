@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0 — Domains via MCP, production-ready domains
+
+- **MCP domain tools**: `list_domains`, `list_compose_services`, `check_domain_dns` (read); `add_domain`, `update_domain`, `remove_domain`, `sync_proxy` (admin). One shared domain service (`domains/service.ts`) behind both the HTTP API and MCP; audited as `domain.add` / `domain.update` / `domain.remove` / `proxy.sync` with the token name.
+- **DNS before certificate**: domains start as `pending_dns` and are routed (and get an ACME certificate) only after DNS points to this server — no Let's Encrypt rate-limit burns on unready records. States: `pending_dns → active`, plus `error` and `disabled`. Background check every minute, "Check now" in the UI, `check_domain_dns` in MCP. Existing domains migrate as `active`.
+- DNS is checked through public resolvers (1.1.1.1, 8.8.8.8), with AAAA support (server IPv6 detected from the host): clear messages for missing record, other IP (CDN proxy hint), only AAAA, stale AAAA (blocks Let's Encrypt).
+- Certificate issuance errors are read from Caddy's logs and shown in plain language (rate limit, DNS, unreachable port, CAA, wrong server).
+- **Route options** per domain: max request body, proxy read/write timeouts ("File storage / S3" preset: no body limit, 1 h timeouts), `www.` → apex 301 (with its own DNS check), basic auth (bcrypt). `Host` and `X-Forwarded-*` pass through unchanged (S3 presigned URLs) — fixed by tests.
+- **Exposed ports**: the containers' Ports column marks ports published on 0.0.0.0/:: as public; Overview and project pages warn about public database/admin ports (Postgres, MySQL, Redis, MongoDB, MinIO, Caddy admin, Docker API, …) and ports that bypass a domain, with the fix; ufw status (and the reminder that Docker bypasses ufw). MCP: `publicPorts` in `list_containers`, `exposureWarnings` in `get_project`.
+- **Domain monitoring** every 5 min: HTTPS through Caddy with real SNI, status code, response time, certificate expiry, DNS drift. Alerts: unreachable 3 checks in a row, certificate expiring in < 14 days, DNS no longer pointing here (top bar badge shows the message).
+- Tests (Vitest): Caddy config snapshots and options (validated with `caddy validate`), DNS with a fake resolver, port exposure, MCP domain tools across token scopes and audit. `pnpm test`.
+- CLI: `create-token` / `revoke-token`.
+- Fixes: server-shell helper containers left running after a panel restart are removed at startup (and no longer show as "unhealthy"); public IPv4 falls back to the host's interfaces when the panel domain doesn't resolve; typing of lazily loaded pages.
+
 ## 0.9.1
 
 - Fix: after a panel update, tabs that were already open crashed with "error loading dynamically imported module" when opening Metrics or Terminal. The app now reloads itself once to pick up the new version.

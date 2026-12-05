@@ -15,6 +15,7 @@ import { Table, TBody, TD, TH, THead, TR } from "../../ui/Table";
 import { useToast } from "../../ui/Toast";
 import { DeployLogView, StepTimeline } from "./DeployLogView";
 import { useProjectContext } from "./ProjectLayout";
+import { ExposureWarnings } from "../docker/Exposure";
 import { DeployStatusBadge, durationMs, formatDuration, TRIGGER_LABEL } from "./status";
 
 const isActive = (d: DeploymentDto) => ["queued", "building", "deploying"].includes(d.status);
@@ -27,6 +28,7 @@ export function ProjectOverviewTab() {
   return (
     <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
       <div className="min-w-0">
+        <ExposureWarnings project={project.slug} className="mb-8" />
         <Section
           title="Latest deploy"
           aside={

@@ -37,7 +37,27 @@ export function uptime(status: string): string {
 }
 
 const portText = (c: ContainerDto) =>
-  c.ports.map((p) => (p.public ? `${p.public}→${p.private}` : `${p.private}`) + (p.type !== "tcp" ? `/${p.type}` : "")).join(", ");
+  c.ports.map((p) => (p.public ? `${p.exposure === "local" ? "127.0.0.1:" : ""}${p.public}→${p.private}` : `${p.private}`) + (p.type !== "tcp" ? `/${p.type}` : "")).join(", ");
+
+/** Ports column: public bindings stand out (reachable from the internet), loopback ones are muted. */
+function Ports({ c }: { c: ContainerDto }) {
+  if (!c.ports.length) return <span className="text-muted">—</span>;
+  return (
+    <span className="inline-flex flex-wrap gap-x-2">
+      {c.ports.map((p, i) => (
+        <span
+          key={i}
+          title={p.exposure === "public" ? `Published on all interfaces (${p.ip || "0.0.0.0"}) — reachable from the internet` : p.exposure === "local" ? "Bound to localhost only" : "Not published (container network only)"}
+          className={cn("inline-flex items-center gap-0.5", p.exposure === "public" ? "font-medium text-failed-fg" : "text-muted")}
+        >
+          {p.exposure === "public" && <Icon name="globe" size={11} />}
+          {p.public ? `${p.exposure === "local" ? "127.0.0.1:" : ""}${p.public}→${p.private}` : p.private}
+          {p.type !== "tcp" ? `/${p.type}` : ""}
+        </span>
+      ))}
+    </span>
+  );
+}
 
 type Panel = { kind: "logs" | "inspect" | "terminal"; c: ContainerDto } | null;
 type Pending = { action: ContainerAction; ids: string[]; label: string } | null;
@@ -205,7 +225,9 @@ export function ContainerTable({ containers, showProject }: { containers: Contai
                   <td className="h-11 max-w-[240px] truncate border-t border-line-soft px-3 font-mono text-muted" title={c.image}>
                     {c.image}
                   </td>
-                  <td className="h-11 max-w-[160px] truncate border-t border-line-soft px-3 font-mono text-muted">{portText(c) || "—"}</td>
+                  <td className="h-11 max-w-[220px] border-t border-line-soft px-3 font-mono text-xs" title={portText(c)}>
+                    <Ports c={c} />
+                  </td>
                   <td className="h-11 border-t border-line-soft px-3 text-right font-mono tnum">{c.cpuPct !== null ? `${c.cpuPct.toFixed(1)}%` : "—"}</td>
                   <td className="h-11 border-t border-line-soft px-3 text-right font-mono whitespace-nowrap tnum">
                     {c.memUsage !== null ? formatBytes(c.memUsage) : "—"}

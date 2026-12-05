@@ -12,6 +12,7 @@ import {
   type NetworkDto,
   type PortDto,
   type VolumeDto,
+  type ExposureReport,
 } from "@panel/shared";
 import { db } from "../../db/client";
 import { projects } from "../../db/schema";
@@ -20,6 +21,8 @@ import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, docker, invalidateContain
 import { HttpError } from "../../lib/errors";
 import { resolveEnv } from "../env/service";
 import { containerStats } from "./stats";
+import { exposureWarnings, portExposure, ufwStatus } from "./exposure";
+import { domains } from "../../db/schema";
 
 const BUILTIN_NETWORKS = new Set(["bridge", "host", "none", "panel_proxy"]);
 const SNAPSHOT_TAG = /^(.+)-([a-zA-Z0-9_.-]+):([0-9a-f]{7})$/;
@@ -32,7 +35,7 @@ const isSystem = (labels?: Record<string, string>) => labels?.[SYSTEM_LABEL] ===
 function ports(c: Docker.ContainerInfo): PortDto[] {
   const seen = new Set<string>();
   return (c.Ports ?? [])
-    .map((p) => ({ private: p.PrivatePort, public: p.PublicPort ?? null, type: p.Type, ip: p.IP ?? null }))
+    .map((p) => ({ private: p.PrivatePort, public: p.PublicPort ?? null, type: p.Type, ip: p.IP ?? null, exposure: portExposure(p.IP, p.PublicPort) }))
     .filter((p) => {
       const k = `${p.private}/${p.type}->${p.public ?? ""}`;
       if (seen.has(k)) return false; // IPv4 + IPv6 duplicates
@@ -47,6 +50,12 @@ function health(status: string): ContainerDto["health"] {
   if (status.includes("(unhealthy)")) return "unhealthy";
   if (status.includes("(health: starting)")) return "starting";
   return null;
+}
+
+/** "<slug>/<service>" of every service that has a domain. */
+export function domainServiceKeys(): Set<string> {
+  const slugById = new Map(db.select({ id: projects.id, slug: projects.slug }).from(projects).all().map((p) => [p.id, p.slug]));
+  return new Set(db.select().from(domains).all().map((d) => `${slugById.get(d.projectId)}/${d.serviceName}`));
 }
 
 export function containerDto(c: Docker.ContainerInfo, bySlug: Map<string, ProjectRef>): ContainerDto {
@@ -151,6 +160,16 @@ export async function dockerRoutes(app: FastifyInstance) {
       return secrets.includes(v) || looksSecret(e.slice(0, i)) ? `${e.slice(0, i)}=••••••` : e;
     });
     return { ...info, Config: { ...info.Config, Env: env } };
+  });
+
+  // ── Exposure: risky ports published on all interfaces ──
+  app.get<{ Querystring: { project?: string } }>("/security/exposure", async (req): Promise<ExposureReport> => {
+    let list = await listAllContainers(true);
+    if (req.query.project) {
+      const p = [...projectsBySlug().values()].find((x) => x.id === req.query.project || x.slug === req.query.project);
+      list = list.filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === (p?.slug ?? req.query.project));
+    }
+    return { warnings: exposureWarnings(list, domainServiceKeys()), ufw: ufwStatus() };
   });
 
   // ── Images ──

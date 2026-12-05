@@ -16,7 +16,7 @@ import { useToast } from "../../ui/Toast";
 const SCOPES: { value: ApiTokenScope; label: string; tone: BadgeTone; description: string }[] = [
   { value: "read", label: "Read", tone: "neutral", description: "Projects, deploy logs, containers, logs, metrics, variable names. Changes nothing." },
   { value: "deploy", label: "Deploy", tone: "building", description: "Read + deploy, roll back, cancel, start/stop/restart projects and containers." },
-  { value: "admin", label: "Admin", tone: "failed", description: "Deploy + edit environment variables and run cleanup." },
+  { value: "admin", label: "Admin", tone: "failed", description: "Deploy + edit environment variables, manage domains and the proxy, run cleanup." },
 ];
 
 const TOOLS: { name: string; scope: ApiTokenScope }[] = [
@@ -29,6 +29,9 @@ const TOOLS: { name: string; scope: ApiTokenScope }[] = [
   { name: "get_server_status", scope: "read" },
   { name: "list_env_vars", scope: "read" },
   { name: "cleanup_dry_run", scope: "read" },
+  { name: "list_domains", scope: "read" },
+  { name: "list_compose_services", scope: "read" },
+  { name: "check_domain_dns", scope: "read" },
   { name: "deploy_project", scope: "deploy" },
   { name: "rollback_project", scope: "deploy" },
   { name: "cancel_deployment", scope: "deploy" },
@@ -36,6 +39,10 @@ const TOOLS: { name: string; scope: ApiTokenScope }[] = [
   { name: "container_action", scope: "deploy" },
   { name: "set_env_vars", scope: "admin" },
   { name: "run_cleanup", scope: "admin" },
+  { name: "add_domain", scope: "admin" },
+  { name: "update_domain", scope: "admin" },
+  { name: "remove_domain", scope: "admin" },
+  { name: "sync_proxy", scope: "admin" },
 ];
 
 export function ApiPage() {

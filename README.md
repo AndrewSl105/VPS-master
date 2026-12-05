@@ -47,8 +47,22 @@ The panel is an MCP server at `https://<panel-domain>/mcp`. Create a token in **
 claude mcp add --transport http panel https://<panel-domain>/mcp --header "Authorization: Bearer pnl_…"
 ```
 
-Tools cover projects, deploys and rollbacks, deploy/container logs, server status, env variable names
-(values of secrets are never returned), and cleanup. All writes are audited with the token's name.
+| Scope | Tools |
+|---|---|
+| read | `list_projects`, `get_project`, `list_deployments`, `get_deployment_log`, `list_containers`, `get_container_logs`, `get_server_status`, `list_env_vars`, `cleanup_dry_run`, `list_domains`, `list_compose_services`, `check_domain_dns` |
+| deploy | read + `deploy_project`, `rollback_project`, `cancel_deployment`, `project_action`, `container_action` |
+| admin | deploy + `set_env_vars`, `run_cleanup`, `add_domain`, `update_domain`, `remove_domain`, `sync_proxy` |
+
+Secret values are never returned. All writes are audited with the token's name. Example prompt:
+*"Add s3.example.com for red-cube → minio:9000 with the S3 preset and tell me which DNS record to create."*
+
+## Domains
+
+Project → **Domains** (or the MCP tools): pick a service and port, enter a hostname. The domain waits in
+`pending_dns` until its A record (and AAAA, if any) points to this server — checked every minute via public
+resolvers — then gets a route and a Let's Encrypt certificate automatically. Options: body size limit,
+proxy timeouts (S3 preset for large uploads), `www` redirect, basic auth. Domains are probed every 5 minutes;
+downtime, expiring certificates and DNS drift raise alerts.
 
 ## Develop
 
@@ -58,6 +72,7 @@ cp apps/api/.env.example apps/api/.env.dev   # fill in keys
 pnpm db:generate                              # after editing apps/api/src/db/schema.ts
 pnpm dev:api & pnpm dev:web                   # http://localhost:5173
 pnpm check                                    # eslint + tsc
+pnpm test                                     # vitest (API)
 ```
 
 Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · Changes: [CHANGELOG.md](CHANGELOG.md)

@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { db, sqlite } from "../../db/client";
 import { alerts, containerMetrics, hostMetrics } from "../../db/schema";
 import { ulid } from "../../lib/ids";
+import type { AlertDto } from "@panel/shared";
 import { containerStats, type ContainerSample } from "../docker/stats";
 import { hostSampler, type HostSample } from "../host/sampler";
 
@@ -133,13 +134,41 @@ function evaluateAlerts(s: HostSample) {
   }
 }
 
-export function openAlerts(): { kind: "disk" | "ram"; value: number }[] {
+const ALERT_TEXT: Record<AlertDto["kind"], (subject: string | null, v: number) => string> = {
+  disk: (_s, v) => `Disk ${Math.round(v)}% full`,
+  ram: (_s, v) => `Memory ${Math.round(v)}% used`,
+  domain_down: (s, v) => `${s} is unreachable (${v} checks in a row)`,
+  cert_expiring: (s, v) => `Certificate for ${s} expires in ${Math.max(0, Math.round(v))} days and is not renewing`,
+  domain_dns: (s) => `${s} no longer points to this server`,
+};
+
+export function openAlerts(): AlertDto[] {
   return db
     .select()
     .from(alerts)
     .where(sql`${alerts.resolvedAt} IS NULL`)
     .all()
-    .map((a) => ({ kind: a.kind, value: Math.round(a.value) }));
+    .map((a) => ({ kind: a.kind, subject: a.subject, value: Math.round(a.value), message: ALERT_TEXT[a.kind](a.subject, a.value) }));
+}
+
+/** Open/refresh an alert while `firing`, resolve it otherwise. One open alert per kind+subject. */
+export function setAlert(kind: AlertDto["kind"], subject: string, firing: boolean, value: number) {
+  const open = db
+    .select()
+    .from(alerts)
+    .where(sql`${alerts.kind} = ${kind} AND ${alerts.subject} = ${subject} AND ${alerts.resolvedAt} IS NULL`)
+    .get();
+  if (firing) {
+    if (open) db.update(alerts).set({ value }).where(sql`${alerts.id} = ${open.id}`).run();
+    else db.insert(alerts).values({ id: ulid(), kind, subject, value }).run();
+  } else if (open) {
+    db.update(alerts).set({ resolvedAt: new Date() }).where(sql`${alerts.id} = ${open.id}`).run();
+  }
+}
+
+/** Resolve every open alert about a subject (e.g. a deleted domain). */
+export function resolveAlertsFor(subject: string) {
+  db.update(alerts).set({ resolvedAt: new Date() }).where(sql`${alerts.subject} = ${subject} AND ${alerts.resolvedAt} IS NULL`).run();
 }
 
 export function startMetricsStore() {

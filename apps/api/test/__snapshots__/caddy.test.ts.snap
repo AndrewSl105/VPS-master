@@ -1,0 +1,283 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`buildCaddyConfigFrom > matches the snapshot 1`] = `
+{
+  "http": {
+    "servers": {
+      "srv0": {
+        "listen": [
+          ":443",
+        ],
+        "routes": [
+          {
+            "handle": [
+              {
+                "handler": "subroute",
+                "routes": [
+                  {
+                    "handle": [
+                      {
+                        "handler": "headers",
+                        "response": {
+                          "delete": [
+                            "Server",
+                          ],
+                          "set": {
+                            "Strict-Transport-Security": [
+                              "max-age=31536000",
+                            ],
+                          },
+                        },
+                      },
+                      {
+                        "encodings": {
+                          "gzip": {},
+                          "zstd": {},
+                        },
+                        "handler": "encode",
+                      },
+                      {
+                        "handler": "reverse_proxy",
+                        "upstreams": [
+                          {
+                            "dial": "panel:8080",
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            "match": [
+              {
+                "host": [
+                  "panel.example.com",
+                ],
+              },
+            ],
+            "terminal": true,
+          },
+          {
+            "handle": [
+              {
+                "handler": "subroute",
+                "routes": [
+                  {
+                    "handle": [
+                      {
+                        "handler": "headers",
+                        "response": {
+                          "delete": [
+                            "Server",
+                          ],
+                          "set": {
+                            "Strict-Transport-Security": [
+                              "max-age=31536000",
+                            ],
+                          },
+                        },
+                      },
+                      {
+                        "encodings": {
+                          "gzip": {},
+                          "zstd": {},
+                        },
+                        "handler": "encode",
+                      },
+                      {
+                        "handler": "reverse_proxy",
+                        "upstreams": [
+                          {
+                            "dial": "p-app-x:80",
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            "match": [
+              {
+                "host": [
+                  "nowww.example.com",
+                ],
+              },
+            ],
+            "terminal": true,
+          },
+          {
+            "handle": [
+              {
+                "handler": "subroute",
+                "routes": [
+                  {
+                    "handle": [
+                      {
+                        "handler": "static_response",
+                        "headers": {
+                          "Location": [
+                            "https://s3.example.com{http.request.uri}",
+                          ],
+                        },
+                        "status_code": 301,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            "match": [
+              {
+                "host": [
+                  "www.s3.example.com",
+                ],
+              },
+            ],
+            "terminal": true,
+          },
+          {
+            "handle": [
+              {
+                "handler": "subroute",
+                "routes": [
+                  {
+                    "handle": [
+                      {
+                        "handler": "headers",
+                        "response": {
+                          "delete": [
+                            "Server",
+                          ],
+                          "set": {
+                            "Strict-Transport-Security": [
+                              "max-age=31536000",
+                            ],
+                          },
+                        },
+                      },
+                      {
+                        "encodings": {
+                          "gzip": {},
+                          "zstd": {},
+                        },
+                        "handler": "encode",
+                      },
+                      {
+                        "handler": "request_body",
+                        "max_size": 500000000,
+                      },
+                      {
+                        "handler": "authentication",
+                        "providers": {
+                          "http_basic": {
+                            "accounts": [
+                              {
+                                "password": "$2a$12$abcdefghijklmnopqrstuuJ8m0LQ1z0nqf9w3yQe1g1tY7mY5Gm1y",
+                                "username": "admin",
+                              },
+                            ],
+                            "hash": {
+                              "algorithm": "bcrypt",
+                            },
+                            "hash_cache": {},
+                          },
+                        },
+                      },
+                      {
+                        "handler": "reverse_proxy",
+                        "transport": {
+                          "protocol": "http",
+                          "read_timeout": 3600000000000,
+                          "write_timeout": 3600000000000,
+                        },
+                        "upstreams": [
+                          {
+                            "dial": "p-app-minio:9000",
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            "match": [
+              {
+                "host": [
+                  "s3.example.com",
+                ],
+              },
+            ],
+            "terminal": true,
+          },
+          {
+            "handle": [
+              {
+                "handler": "subroute",
+                "routes": [
+                  {
+                    "handle": [
+                      {
+                        "handler": "headers",
+                        "response": {
+                          "delete": [
+                            "Server",
+                          ],
+                          "set": {
+                            "Strict-Transport-Security": [
+                              "max-age=31536000",
+                            ],
+                          },
+                        },
+                      },
+                      {
+                        "encodings": {
+                          "gzip": {},
+                          "zstd": {},
+                        },
+                        "handler": "encode",
+                      },
+                      {
+                        "handler": "reverse_proxy",
+                        "upstreams": [
+                          {
+                            "dial": "p-app-web:8080",
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            "match": [
+              {
+                "host": [
+                  "zeta.example.com",
+                ],
+              },
+            ],
+            "terminal": true,
+          },
+        ],
+      },
+    },
+  },
+  "tls": {
+    "automation": {
+      "policies": [
+        {
+          "issuers": [
+            {
+              "email": "ops@example.com",
+              "module": "acme",
+            },
+          ],
+        },
+      ],
+    },
+  },
+}
+`;

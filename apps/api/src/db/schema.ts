@@ -95,9 +95,36 @@ export const domains = sqliteTable("domains", {
   serviceName: text("service_name").notNull(),
   containerPort: integer("container_port").notNull(),
   hostname: text("hostname").notNull().unique(),
+  /**
+   * pending_dns: waiting for DNS → not in the Caddy config (no ACME attempts against an unready record).
+   * active: routed + certificate. error: routed, but certificate issuance keeps failing. disabled: off.
+   */
+  status: text("status", { enum: ["pending_dns", "active", "error", "disabled"] }).notNull().default("pending_dns"),
+  statusMessage: text("status_message"),
   certStatus: text("cert_status", { enum: ["pending", "issued", "error"] }).notNull().default("pending"),
   certError: text("cert_error"),
+  certIssuer: text("cert_issuer"),
+  certExpiresAt: integer("cert_expires_at", { mode: "timestamp_ms" }),
+  // last DNS check (public resolvers)
+  dnsCheckedAt: integer("dns_checked_at", { mode: "timestamp_ms" }),
+  dnsOk: integer("dns_ok", { mode: "boolean" }).notNull().default(false),
+  dnsDetail: text("dns_detail", { mode: "json" }).$type<Record<string, unknown>>(),
+  // route options (null/false = current default behaviour)
+  maxBodyMb: real("max_body_mb"),
+  readTimeoutSec: integer("read_timeout_sec"),
+  writeTimeoutSec: integer("write_timeout_sec"),
+  redirectWww: integer("redirect_www", { mode: "boolean" }).notNull().default(false),
+  wwwDnsOk: integer("www_dns_ok", { mode: "boolean" }).notNull().default(false),
+  basicAuthUser: text("basic_auth_user"),
+  basicAuthHash: text("basic_auth_hash"), // bcrypt, as Caddy expects
+  // availability monitor (every 5 min for active domains)
+  lastCheckAt: integer("last_check_at", { mode: "timestamp_ms" }),
+  lastHttpStatus: integer("last_http_status"),
+  lastResponseMs: integer("last_response_ms"),
+  lastCheckError: text("last_check_error"),
+  failStreak: integer("fail_streak").notNull().default(0),
   createdAt: createdAt(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }),
 });
 
 // ───────────────────────── Environment ─────────────────────────
@@ -210,7 +237,9 @@ export const containerMetrics = sqliteTable("container_metrics", {
 /** Threshold alerts (disk > 85%, RAM > 90% for > 5 min). Open while resolvedAt is null. */
 export const alerts = sqliteTable("alerts", {
   id: id(),
-  kind: text("kind", { enum: ["disk", "ram"] }).notNull(),
+  kind: text("kind", { enum: ["disk", "ram", "domain_down", "cert_expiring", "domain_dns"] }).notNull(),
+  /** What the alert is about (hostname for domain alerts). */
+  subject: text("subject"),
   value: real("value").notNull(),
   startedAt: createdAt(),
   resolvedAt: integer("resolved_at", { mode: "timestamp_ms" }),

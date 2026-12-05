@@ -185,7 +185,7 @@ export interface OverviewResponse {
     publicIp: string | null;
   };
   kpi: HostKpi;
-  alerts: { kind: "disk" | "ram"; value: number }[];
+  alerts: AlertDto[];
   projects: ProjectSummary[];
 }
 
@@ -196,6 +196,8 @@ export interface PortDto {
   public: number | null;
   type: string;
   ip: string | null;
+  /** public: bound to 0.0.0.0 / :: (reachable from the internet unless a firewall blocks it); local: loopback only. */
+  exposure: "public" | "local" | "internal";
 }
 
 export type ContainerGroupKind = "project" | "system" | "unmanaged";
@@ -394,6 +396,21 @@ export interface CleanupRunDto {
 
 // ───────────── Domains ─────────────
 
+export type DomainStatus = "pending_dns" | "active" | "error" | "disabled";
+
+export interface DnsCheckResult {
+  hostname: string;
+  ok: boolean;
+  code: "ok" | "missing" | "wrong_ip" | "only_aaaa" | "aaaa_mismatch" | "lookup_failed";
+  message: string;
+  expected: { ipv4: string | null; ipv6: string | null };
+  a: string[];
+  aaaa: string[];
+  /** Records the user should create. */
+  required: { type: "A" | "AAAA"; name: string; value: string; optional?: boolean }[];
+  checkedAt: string;
+}
+
 export interface DomainDto {
   id: string;
   projectId: string;
@@ -403,10 +420,28 @@ export interface DomainDto {
   containerPort: number;
   hostname: string;
   url: string;
-  cert: "issued" | "pending" | "error" | "unknown";
+  status: DomainStatus;
+  statusMessage: string | null;
+  cert: "issued" | "pending" | "error";
   certIssuer: string | null;
   certExpiresAt: string | null;
-  dns: { ok: boolean; resolved: string[]; expected: string | null };
+  certError: string | null;
+  dns: DnsCheckResult | null;
+  options: {
+    maxBodyMb: number | null;
+    readTimeoutSec: number | null;
+    writeTimeoutSec: number | null;
+    redirectWww: boolean;
+    wwwDnsOk: boolean;
+    basicAuthUser: string | null;
+  };
+  monitor: {
+    checkedAt: string | null;
+    httpStatus: number | null;
+    responseMs: number | null;
+    error: string | null;
+    failStreak: number;
+  };
 }
 
 export interface ComposeServiceInfo {
@@ -452,4 +487,32 @@ export interface ApiTokenDto {
   createdAt: string;
   lastUsedAt: string | null;
   expiresAt: string | null;
+}
+
+export interface AlertDto {
+  kind: "disk" | "ram" | "domain_down" | "cert_expiring" | "domain_dns";
+  /** Hostname for domain alerts. */
+  subject: string | null;
+  value: number;
+  message: string;
+}
+
+// ───────────── Exposure (published ports) ─────────────
+
+export interface ExposureWarning {
+  severity: "critical" | "warning";
+  containerId: string;
+  containerName: string;
+  project: string | null;
+  service: string | null;
+  hostIp: string;
+  publicPort: number;
+  privatePort: number;
+  what: string;
+  advice: string;
+}
+
+export interface ExposureReport {
+  warnings: ExposureWarning[];
+  ufw: { available: boolean; enabled: boolean | null; rules: number | null; note: string };
 }

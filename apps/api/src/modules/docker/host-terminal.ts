@@ -21,6 +21,19 @@ async function panelImage(): Promise<string> {
 type Msg = { type: string; data?: string; cols?: number; rows?: number };
 
 /**
+ * Remove host-shell helpers left by a previous panel process (a restart drops the WebSocket but not the
+ * container, which would keep an unattached root shell running). Called at startup.
+ */
+export async function removeOrphanHostShells(log?: { info: (o: object, m: string) => void }) {
+  const list = await docker.listContainers({ all: true, filters: { label: ["panel.role=host-shell"] } }).catch(() => []);
+  for (const c of list) {
+    await docker.getContainer(c.Id).remove({ force: true }).catch(() => undefined);
+  }
+  if (list.length) log?.info({ removed: list.length }, "removed orphaned server-shell containers");
+  return list.length;
+}
+
+/**
  * Root shell on the host: a short-lived privileged helper container (host PID namespace) runs
  * `nsenter -t 1` into the host's mount/UTS/IPC/net/PID namespaces. Removed when the session ends.
  * Requires: Settings → Security → Server shell enabled, and sudo mode (fresh password + 2FA).
@@ -77,6 +90,7 @@ export async function hostTerminalRoutes(app: FastifyInstance) {
         AttachStderr: true,
         Env: ["TERM=xterm-256color", "HOME=/root", "LANG=C.UTF-8"],
         Labels: { "panel.managed": "system", "panel.role": "host-shell" },
+        Healthcheck: { Test: ["NONE"] }, // the panel image's health check doesn't apply to a shell
         HostConfig: { Privileged: true, PidMode: "host", NetworkMode: "none", AutoRemove: true },
       });
       const stream = await container.attach({ stream: true, stdin: true, stdout: true, stderr: true, hijack: true });
