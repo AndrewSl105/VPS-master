@@ -431,6 +431,12 @@ function LogViewer({
   const [selectedKey, setSelectedKey] = useState<number | null>(null);
 
   const { entries } = logs;
+  // A new connection (reconnect, Tail change) replays the backlog: start following again.
+  const [gen, setGen] = useState(logs.generation);
+  if (gen !== logs.generation) {
+    setGen(logs.generation);
+    setFollowState(true);
+  }
   const setFollow = (f: boolean) => {
     if (!f) setPausedAt(entries.reduce((m, e) => Math.max(m, e.id), 0));
     setFollowState(f);
@@ -723,7 +729,7 @@ function LogViewer({
           viewerIp={logs.viewerIp}
           origin={origin}
           onOnlyPath={(p) => {
-            setQuery(`path:${p}`);
+            setQuery(`path:=${p}`);
             setCls("all");
             setQuick("all");
           }}

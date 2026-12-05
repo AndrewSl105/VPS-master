@@ -65,7 +65,8 @@ export async function projectLogsWsRoutes(app: FastifyInstance) {
       }
 
       let closed = false;
-      let id = 0;
+      // Ids never repeat across connections (reconnect, Tail change), so a stale selection can't hit another entry.
+      let id = Date.now() * 1000;
       const nextId = () => ++id;
       const attached = new Map<string, Attached>();
       const attaching = new Set<string>();

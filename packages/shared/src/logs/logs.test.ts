@@ -443,6 +443,8 @@ describe("search query", () => {
     ["status:200", [true, false, false]],
     ["path:/videos", [false, true, false]],
     ["path:*approve", [false, true, false]],
+    ["path:=/videos", [false, false, false]],
+    ["path:=/videos/1/approve", [false, true, false]],
     ["ip:91.123.*", [true, false, false]],
     ["method:post", [false, true, false]],
     ["level:warn", [false, false, true]],

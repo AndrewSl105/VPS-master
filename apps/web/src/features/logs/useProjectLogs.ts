@@ -11,6 +11,8 @@ export interface ProjectLogs {
   /** True once the initial backlog has arrived. */
   loaded: boolean;
   viewerIp: string | null;
+  /** Increments on every (re)connection. */
+  generation: number;
 }
 
 const key = (e: LogEntry) => e.ts ?? "";
@@ -49,6 +51,7 @@ export function useProjectLogs(slug: string, tail: number): ProjectLogs {
   const [loaded, setLoaded] = useState(false);
   const [viewerIp, setViewerIp] = useState<string | null>(null);
   const buf = useRef<LogEntry[]>([]);
+  const [generation, setGeneration] = useState(0);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -67,6 +70,7 @@ export function useProjectLogs(slug: string, tail: number): ProjectLogs {
     };
 
     const connect = () => {
+      setGeneration((g) => g + 1);
       buf.current = [];
       setEntries([]);
       setLoaded(false);
@@ -121,5 +125,5 @@ export function useProjectLogs(slug: string, tail: number): ProjectLogs {
     };
   }, [slug, tail]);
 
-  return { entries, state, loaded, viewerIp };
+  return { entries, state, loaded, viewerIp, generation };
 }

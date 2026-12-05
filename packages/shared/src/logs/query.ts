@@ -5,7 +5,7 @@ import type { LogEntry, LogLevel } from "./types";
  * Search syntax for the log viewer. Space-separated terms, all must match:
  *   free text            substring of the line (case-insensitive), "quoted phrases" allowed
  *   status:500 status:5xx status:>=400 status:<300
- *   path:/videos         path starts with (or contains, with *: path:*thumb*)
+ *   path:/videos         path starts with (path:*thumb* glob, path:=/videos exact, query string ignored)
  *   ip:91.123.*          client IP glob
  *   method:POST          request method
  *   level:warn           exact level; level:>=warn for warn and above
@@ -97,10 +97,12 @@ export function parseQuery(q: string): ParsedQuery {
         break;
       }
       case "path": {
-        const re = val.includes("*") ? glob(val) : null;
+        const exact = val.startsWith("=") ? val.slice(1) : null;
+        const re = !exact && val.includes("*") ? glob(val) : null;
         p = (e) => {
           const path = e.access?.path;
           if (!path) return false;
+          if (exact !== null) return path.split("?")[0] === exact;
           return re ? re.test(path) : path.startsWith(val) || path.split("?")[0] === val;
         };
         break;
