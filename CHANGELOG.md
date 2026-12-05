@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — Readable logs
+
+- **Project → Logs redesigned**: a dark log viewer that explains what's happening. Requests-per-minute histogram for the last 30 min (stacked 2xx/3xx/4xx/5xx, median response time, click a bar to show that minute), status filter with live counts, search with filters (`status:>=400`, `status:5xx`, `path:/videos`, `ip:91.123.*`, `method:POST`, `level:warn`, `service:`, `-term`), table with status/method/path/size/duration/client, and a details panel with a plain-language explanation, local + UTC time, browser, client IP ("· you"), "Only this path", "Copy as curl" and the raw line.
+- Repeated identical requests collapse into one row ("×11 identical requests every ~2s — looks like page polling"); 5xx rows show the error the service logged; response size changes are noted.
+- Stack traces (Python, JS/Node crash dumps, Java) and Postgres `DETAIL`/`STATEMENT` lines merge into their entry, with "N more lines".
+- **All services** mode: one merged stream with per-service colors, JSON fields as pills, container start/exit events, deploy markers, and summary cards (errors, warnings, last deploy, containers running).
+- Service chips show running/exited state and error/warning counts; exited init containers are tucked behind "+N exited (init)".
+- Lines are parsed on the server (`/ws/projects/:slug/logs`): nginx/combined access logs, JSON, logfmt and plain lines with levels; secrets are masked before parsing; containers recreated by a deploy are picked up automatically. The list is virtualized.
 ## 0.10.0 — Domains via MCP, production-ready domains
 
 - **MCP domain tools**: `list_domains`, `list_compose_services`, `check_domain_dns` (read); `add_domain`, `update_domain`, `remove_domain`, `sync_proxy` (admin). One shared domain service (`domains/service.ts`) behind both the HTTP API and MCP; audited as `domain.add` / `domain.update` / `domain.remove` / `proxy.sync` with the token name.
