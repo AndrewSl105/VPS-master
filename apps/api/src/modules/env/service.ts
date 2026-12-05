@@ -4,6 +4,7 @@ import { db } from "../../db/client";
 import { envGroups, envVars, envVersions, projectEnvGroups } from "../../db/schema";
 import { decrypt, encrypt } from "../../lib/crypto";
 import { ulid } from "../../lib/ids";
+import { MIN_SECRET_MASK_LEN } from "../deploy/log";
 
 export interface PlainVar {
   key: string;
@@ -152,5 +153,5 @@ export function resolveEnv(projectId: string): ResolvedEnv {
   for (const gid of attachedGroupIds(projectId)) apply(listVars({ envGroupId: gid }));
   apply(listVars({ projectId }));
   const keys = [...secretKeys];
-  return { vars, secretKeys: keys, secrets: keys.map((k) => vars[k]!).filter((v) => v.length >= 3) };
+  return { vars, secretKeys: keys, secrets: keys.map((k) => vars[k]!).filter((v) => v.length >= MIN_SECRET_MASK_LEN) };
 }

@@ -19,6 +19,7 @@ import { projects } from "../../db/schema";
 import { audit } from "../../lib/audit";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, docker, invalidateContainerCache, listAllContainers, SYSTEM_LABEL } from "../../lib/docker";
 import { HttpError } from "../../lib/errors";
+import { MIN_SECRET_MASK_LEN } from "../deploy/log";
 import { resolveEnv } from "../env/service";
 import { containerStats } from "./stats";
 import { exposureWarnings, portExposure, ufwStatus } from "./exposure";
@@ -108,7 +109,7 @@ export function secretValuesFor(info: Docker.ContainerInspectInfo): string[] {
   }
   for (const e of info.Config.Env ?? []) {
     const i = e.indexOf("=");
-    if (i > 0 && looksSecret(e.slice(0, i)) && e.length - i - 1 >= 3) out.push(e.slice(i + 1));
+    if (i > 0 && looksSecret(e.slice(0, i)) && e.length - i - 1 >= MIN_SECRET_MASK_LEN) out.push(e.slice(i + 1));
   }
   return [...new Set(out)].sort((a, b) => b.length - a.length);
 }

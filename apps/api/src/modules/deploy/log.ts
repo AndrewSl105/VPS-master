@@ -11,9 +11,16 @@ const MASK = "••••••";
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
 const MAX_LINE = 4000;
 
+/**
+ * Values shorter than this are never masked: a 3-letter value like "app" would otherwise be
+ * blanked out inside every word and path that contains it ("/app/", "application"), making logs
+ * unreadable while protecting nothing (such a value is guessable anyway).
+ */
+export const MIN_SECRET_MASK_LEN = 6;
+
 export function maskText(text: string, secrets: string[]): string {
   let out = text;
-  for (const s of secrets) if (s && out.includes(s)) out = out.split(s).join(MASK);
+  for (const s of secrets) if (s.length >= MIN_SECRET_MASK_LEN && out.includes(s)) out = out.split(s).join(MASK);
   return out;
 }
 
@@ -27,7 +34,7 @@ export class DeployLog {
   ) {}
 
   addSecrets(values: string[]) {
-    this.secrets = [...new Set([...this.secrets, ...values.filter((v) => v.length >= 3)])].sort((a, b) => b.length - a.length);
+    this.secrets = [...new Set([...this.secrets, ...values.filter((v) => v.length >= MIN_SECRET_MASK_LEN)])].sort((a, b) => b.length - a.length);
   }
 
   private emit(ev: DeployLogEvent) {
