@@ -115,19 +115,23 @@ export async function planCleanup(opts: { policy?: CleanupPolicyInput; onlyProje
     );
     if (!snapshotTags.length) continue;
     // Newest successful deploys first; shas we know nothing about count as oldest.
-    const order = db
-      .select({ sha: deployments.commitSha })
+    const live = db
+      .select({ sha: deployments.commitSha, imageTags: deployments.imageTags })
       .from(deployments)
       .where(and(eq(deployments.projectId, p.id), eq(deployments.status, "live")))
       .orderBy(desc(deployments.finishedAt))
       .all()
-      .map((d) => d.sha?.slice(0, 7))
-      .filter((s): s is string => !!s);
+      .map((d) => ({ sha: d.sha?.slice(0, 7), imageTags: d.imageTags }))
+      .filter((d): d is { sha: string; imageTags: Record<string, string> | null } => !!d.sha);
+    const order = live.map((d) => d.sha);
     const ranked = [...new Set([...order, ...snapshotTags.map((s) => s.sha)])];
     const keepShas = new Set(ranked.slice(0, keep));
     if (order[0]) keepShas.add(order[0]); // the live one, always
+    // A deploy keeps an unchanged service on its older snapshot tag, so a kept deployment can point at a
+    // tag of an older commit: keep every ref a kept deployment needs for rollback.
+    const keepRefs = new Set(live.filter((d) => keepShas.has(d.sha)).flatMap((d) => Object.values(d.imageTags ?? {})));
     for (const s of snapshotTags) {
-      if (keepShas.has(s.sha) || used.has(s.image.Id)) continue;
+      if (keepShas.has(s.sha) || keepRefs.has(s.tag) || used.has(s.image.Id)) continue;
       const otherTags = (s.image.RepoTags ?? []).filter((t) => t !== s.tag);
       items.push({
         kind: "snapshot",

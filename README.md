@@ -27,8 +27,12 @@ Runtime data lives in `/var/lib/panel` (`panel.db`, `.env.panel` with the master
 
 ## How deploys work
 
-`git fetch` (cached clone) → `.env` (env groups + project vars, mode 600) → `docker compose build --pull` →
-tag images `<slug>-<service>:<sha7>` → `docker compose up -d` pinned to those tags → health check.
+`git fetch` (cached clone) → `.env` (env groups + project vars, mode 600) → `docker compose build` (layer cache:
+only services whose files changed actually rebuild) → tag images `<slug>-<service>:<sha7>` → `docker compose up -d`
+pinned to those tags → health check.
+A service whose built image is identical to the running one keeps its current tag, so `up` doesn't restart it — only
+changed services (new image, env or compose config) are recreated. Base images (`FROM …`) are re-pulled only on
+**Redeploy**; a regular deploy uses the cached ones.
 Rollback reuses the snapshot images and the exact env of that deploy, without rebuilding.
 Push-to-deploy: Project → Settings → Auto-deploy (GitHub webhook, `X-Hub-Signature-256` verified).
 

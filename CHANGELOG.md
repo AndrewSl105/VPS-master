@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — Deploy only what changed
+
+- **Unchanged services are no longer restarted.** After the build, each service's new image is compared with the image its running container uses — by content (layers + config), not image ID, which changes on every build with the containerd store and provenance attestations; when they match the service keeps its current snapshot tag, so `compose up` leaves the container running. Only services with a new image (or changed env / compose config) are recreated. The deploy log lists "Changed images".
+- **No base-image pull on regular deploys.** `compose build` runs without `--pull`, so a moved upstream tag (`node:24-alpine`, `golang:…`) no longer cold-rebuilds every service; unchanged services come straight from the layer cache. **Redeploy** still builds with `--pull` to pick up base-image updates.
+- Snapshot cleanup keeps every tag a kept deployment still points to (a deployment can now reference an older commit's tag), so rollback keeps working.
+
 ## Unreleased — Readable logs
 
 - **Project → Logs redesigned**: a dark log viewer that explains what's happening. Requests-per-minute histogram for the last 30 min (stacked 2xx/3xx/4xx/5xx, median response time, click a bar to show that minute), status filter with live counts, search with filters (`status:>=400`, `status:5xx`, `path:/videos`, `ip:91.123.*`, `method:POST`, `level:warn`, `service:`, `-term`), table with status/method/path/size/duration/client, and a details panel with a plain-language explanation, local + UTC time, browser, client IP ("· you"), "Only this path", "Copy as curl" and the raw line.

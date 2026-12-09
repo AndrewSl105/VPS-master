@@ -12,6 +12,7 @@ import { latestVersionId, resolveEnv } from "../env/service";
 import { checkout, commitInfo, ensureRepo, fetchRef, gitAuth, hasCommit, revParse, shortSha } from "../git/git";
 import { compose, composeConfig, composeLocation, writeOverride, type ComposeService } from "./compose";
 import { DeployLog } from "./log";
+import { imageFingerprint, reusableRef } from "./reuse";
 
 type ProjectRow = typeof projects.$inferSelect;
 type DeploymentRow = typeof deployments.$inferSelect;
@@ -154,8 +155,11 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
       const buildable = Object.entries(services).filter(([, s]) => s.build);
       await step("build", async () => {
         if (buildable.length) {
-          log.info(`docker compose build --pull (${buildable.map(([n]) => n).join(", ")})`);
-          await compose(project, ["build", "--pull"], { onLine, signal }, false);
+          // Base images are refreshed only on an explicit redeploy: on a regular deploy a moved upstream
+          // tag (node:24-alpine, golang:…) would otherwise cold-rebuild and restart every service.
+          const buildArgs = dep.mode === "redeploy" ? ["build", "--pull"] : ["build"];
+          log.info(`docker compose ${buildArgs.join(" ")} (${buildable.map(([n]) => n).join(", ")}) — unchanged layers come from cache`);
+          await compose(project, buildArgs, { onLine, signal }, false);
         } else {
           log.info("No services with a build section");
         }
@@ -167,13 +171,29 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
       imageTags = await step("tag", async () => {
         const tags: Record<string, string> = {};
         const tag = shortSha(sha);
+        const current = await docker.listContainers({ all: true, filters: { label: [`${COMPOSE_PROJECT_LABEL}=${project.slug}`] } });
+        const changed: string[] = [];
         for (const [name, svc] of buildable) {
           const source = svc.image ?? `${project.slug}-${name}`;
           const repo = `${project.slug}-${name}`;
+          const built = imageFingerprint(await docker.getImage(source).inspect());
+          const runningFp = new Map<string, string | null>();
+          for (const c of current) {
+            if (c.Labels?.[COMPOSE_SERVICE_LABEL] !== name || runningFp.has(c.ImageID)) continue;
+            runningFp.set(c.ImageID, await docker.getImage(c.ImageID).inspect().then(imageFingerprint, () => null));
+          }
+          const keep = reusableRef(current, name, (id) => runningFp.get(id) === built, `${repo}:`);
+          if (keep && (await imageExists(keep))) {
+            tags[name] = keep;
+            log.info(`Unchanged ${name}: keeping ${keep} (container is not restarted)`);
+            continue;
+          }
           await docker.getImage(source).tag({ repo, tag });
           tags[name] = `${repo}:${tag}`;
+          changed.push(name);
           log.info(`Tagged ${source} → ${repo}:${tag}`);
         }
+        log.info(changed.length ? `Changed images: ${changed.join(", ")}` : "No image changed");
         return tags;
       });
     }
