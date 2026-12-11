@@ -5,7 +5,7 @@ import { db } from "../../db/client";
 import { deployments } from "../../db/schema";
 import { audit } from "../../lib/audit";
 import { HttpError } from "../../lib/errors";
-import { currentLive, deploymentDto, getProject, latestDeployment, localImageRefs } from "../projects/service";
+import { currentLive, deploymentDto, getProject, imageRefsQuick, latestDeployment } from "../projects/service";
 import { logBus, readLogEvents } from "./log";
 import { nodes } from "../../nodes/registry";
 import { deployQueue } from "./queue";
@@ -18,7 +18,7 @@ function getDeployment(id: string) {
 
 async function dto(row: typeof deployments.$inferSelect): Promise<DeploymentDto> {
   const images = await Promise.resolve()
-    .then(() => localImageRefs(nodes.serverIdOf(row.projectId)))
+    .then(() => imageRefsQuick(nodes.serverIdOf(row.projectId)))
     .catch(() => null);
   return deploymentDto(row, currentLive(row.projectId)?.id ?? null, images);
 }
@@ -68,7 +68,7 @@ export async function deployRoutes(app: FastifyInstance) {
       .limit(limit)
       .all();
     const currentId = currentLive(p.id)?.id ?? null;
-    const images = await localImageRefs(p.serverId).catch(() => null);
+    const images = await imageRefsQuick(p.serverId);
     return rows.map((r) => deploymentDto(r, currentId, images));
   });
 

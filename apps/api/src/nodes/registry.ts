@@ -185,9 +185,22 @@ class NodeRegistry {
     }
   }
 
-  /** Ping every provisioned node. */
+  private checking = new Set<string>();
+
+  /** Ping every provisioned node in parallel; a node whose last check is still running is skipped. */
   async checkAll(log?: FastifyBaseLogger) {
-    for (const id of this.readyIds()) await this.check(id, log);
+    await Promise.all(
+      this.readyIds()
+        .filter((id) => !this.checking.has(id))
+        .map(async (id) => {
+          this.checking.add(id);
+          try {
+            await this.check(id, log);
+          } finally {
+            this.checking.delete(id);
+          }
+        }),
+    );
   }
 
   startHealthLoop(log?: FastifyBaseLogger, intervalMs = 30_000) {

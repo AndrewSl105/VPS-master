@@ -9,6 +9,7 @@ import { generateDeployKey } from "../src/modules/git/git";
 import { projectRoutes } from "../src/modules/projects/routes";
 import { projectDtos } from "../src/modules/projects/service";
 import { removeServer } from "../src/modules/servers/service";
+import { nodes } from "../src/nodes/registry";
 
 /** A local port nothing listens on. */
 async function closedPort(): Promise<number> {
@@ -41,6 +42,40 @@ describe("a server that is gone for good", () => {
       .run();
     db.insert(projects).values({ id: "dp1", name: "Ghost", slug: "ghost", repoUrl: "https://github.com/x/y", authType: "public", serverId: "dead1" }).run();
   });
+
+  it("an offline server is not even contacted for list views", async () => {
+    nodes.setStatus("dead1", "offline", "gone");
+    const t0 = Date.now();
+    const [dto] = await projectDtos([db.select().from(projects).where(eq(projects.id, "dp1")).get()!]);
+    expect(dto!.health).toBe("unknown");
+    expect(Date.now() - t0).toBeLessThan(500);
+  });
+
+  it("a server that drops packets can't stall a list for more than a few seconds", async () => {
+    db.insert(servers)
+      .values({
+        id: "blackhole",
+        name: "blackhole",
+        transport: "ssh",
+        status: "online",
+        host: "192.0.2.1", // TEST-NET-1: never answers
+        port: 22,
+        username: "root",
+        sshPrivateKeyEnc: encrypt((await generateDeployKey("bh")).privateKey),
+        hostKeyFingerprint: "SHA256:none",
+        dockerVersion: "27.0",
+        dataDir: "/var/lib/panel-node",
+      })
+      .run();
+    db.insert(projects).values({ id: "bp1", name: "Slow", slug: "slow", repoUrl: "https://github.com/x/z", authType: "public", serverId: "blackhole" }).run();
+    nodes.setStatus("blackhole", "online");
+    const t0 = Date.now();
+    const [dto] = await projectDtos([db.select().from(projects).where(eq(projects.id, "bp1")).get()!]);
+    expect(dto!.health).toBe("unknown");
+    expect(Date.now() - t0).toBeLessThan(6000);
+    db.delete(projects).where(eq(projects.id, "bp1")).run();
+    await nodes.reset("blackhole");
+  }, 15_000);
 
   it("its projects show as unknown instead of breaking the list", async () => {
     const [dto] = await projectDtos([db.select().from(projects).where(eq(projects.id, "dp1")).get()!]);

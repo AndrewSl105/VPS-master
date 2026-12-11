@@ -1,4 +1,6 @@
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
+import { useServers } from "../../api/servers";
+import { ServerCard } from "../servers/ServerPages";
 import type { OverviewResponse, ProjectSummary } from "@panel/shared";
 import { useOverview } from "../../api/hooks";
 import { formatBytes, formatRate, formatRelative, formatUptime, splitBytes } from "../../lib/format";
@@ -40,6 +42,8 @@ export function OverviewPage() {
       </div>
 
       <ExposureWarnings className="mt-6" />
+
+      <ServersBlock />
 
       <div className="mt-12 flex flex-wrap items-baseline justify-between gap-4 border-b border-line-soft pb-3">
         <h2 className="text-[22px] font-semibold">Projects</h2>
@@ -143,5 +147,27 @@ function ProjectCard({ project: p }: { project: ProjectSummary }) {
         {p.cpuSpark.length > 1 && <Sparkline values={p.cpuSpark} min={0} />}
       </div>
     </LinkCard>
+  );
+}
+
+/** All servers at a glance (only when the panel has more than its own). */
+function ServersBlock() {
+  const { data } = useServers();
+  if (!data || data.length < 2) return null;
+  const down = data.filter((s) => s.status !== "online" && s.transport !== "local").length;
+  return (
+    <>
+      <div className="mt-12 flex flex-wrap items-baseline justify-between gap-4 border-b border-line-soft pb-3">
+        <h2 className="text-[22px] font-semibold">Servers</h2>
+        <span className="font-mono text-xs text-muted tnum">
+          {data.length} servers{down ? ` · ${down} need attention` : ""} · <Link to="/servers">manage</Link>
+        </span>
+      </div>
+      <div className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-6">
+        {data.map((s) => (
+          <ServerCard key={s.id} server={s} />
+        ))}
+      </div>
+    </>
   );
 }

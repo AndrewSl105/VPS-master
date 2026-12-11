@@ -24,7 +24,7 @@ const err = (id: JsonRpcId, code: number, message: string) => ({ jsonrpc: "2.0" 
 const ok = (id: JsonRpcId, result: unknown) => ({ jsonrpc: "2.0" as const, id, result });
 
 const INSTRUCTIONS = [
-  "This server controls a self-hosted deploy panel on one VPS: docker compose projects deployed from GitHub.",
+  "This server controls a self-hosted deploy panel: docker compose projects deployed from GitHub to one or more servers (list_servers). With several servers, pass `server` to container and host tools.",
   "Refer to projects by name or slug. Typical flow: list_projects → deploy_project → poll list_deployments / get_deployment_log until status is live or failed.",
   "Before rollback_project, pick a deployment with status 'live' and canRollback=true from list_deployments.",
   "Secret values are never returned. Prefer cleanup_dry_run before run_cleanup.",

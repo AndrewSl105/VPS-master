@@ -436,10 +436,13 @@ export function useSaveGeneralSettings() {
 
 // ───────────── Metrics ─────────────
 
+const serverQuery = (sid: string) => (sid === "local" ? "" : `server=${encodeURIComponent(sid)}`);
+
 export function useHostMetrics(range: MetricsRange) {
+  const sid = useServerId();
   return useQuery({
-    queryKey: ["metrics-host", range],
-    queryFn: () => api<HostSeries>(`/metrics/host?range=${range}`),
+    queryKey: ["metrics-host", sid, range],
+    queryFn: () => api<HostSeries>(`/metrics/host?range=${range}&${serverQuery(sid)}`),
     refetchInterval: range === "1h" ? false : 60_000,
   });
 }
@@ -453,7 +456,12 @@ export function useProjectMetrics(projectId: string, range: MetricsRange) {
 }
 
 export function useTopConsumers() {
-  return useQuery({ queryKey: ["metrics-top"], queryFn: () => api<{ cpu: TopConsumer[]; mem: TopConsumer[] }>("/metrics/top"), refetchInterval: 10_000 });
+  const sid = useServerId();
+  return useQuery({
+    queryKey: ["metrics-top", sid],
+    queryFn: () => api<{ cpu: TopConsumer[]; mem: TopConsumer[] }>(`/metrics/top?${serverQuery(sid)}`),
+    refetchInterval: 10_000,
+  });
 }
 
 // ───────────── Cleanup ─────────────
@@ -471,15 +479,17 @@ export function useSaveCleanupPolicy() {
 }
 
 export function useCleanupDryRun() {
+  const sid = useServerId();
   return useMutation<CleanupPlan, ApiError, CleanupPolicyInput | undefined>({
-    mutationFn: (policy) => api<CleanupPlan>("/cleanup/dry-run", { method: "POST", body: policy ?? {} }),
+    mutationFn: (policy) => api<CleanupPlan>(`/cleanup/dry-run?${serverQuery(sid)}`, { method: "POST", body: policy ?? {} }),
   });
 }
 
 export function useCleanupRun() {
   const qc = useQueryClient();
+  const sid = useServerId();
   return useMutation<CleanupRunDto, ApiError, void>({
-    mutationFn: () => api<CleanupRunDto>("/cleanup/run", { method: "POST" }),
+    mutationFn: () => api<CleanupRunDto>(`/cleanup/run?${serverQuery(sid)}`, { method: "POST" }),
     onSuccess: () => {
       for (const k of ["cleanup-history", "images", "disk", "containers"]) void qc.invalidateQueries({ queryKey: [k] });
     },
@@ -487,7 +497,8 @@ export function useCleanupRun() {
 }
 
 export function useCleanupHistory() {
-  return useQuery({ queryKey: ["cleanup-history"], queryFn: () => api<CleanupRunDto[]>("/cleanup/history") });
+  const sid = useServerId();
+  return useQuery({ queryKey: ["cleanup-history", sid], queryFn: () => api<CleanupRunDto[]>(`/cleanup/history?server=${encodeURIComponent(sid)}`) });
 }
 
 export function useProjectCleanup(projectId: string) {

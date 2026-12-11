@@ -22,6 +22,8 @@ const SCOPES: { value: ApiTokenScope; label: string; tone: BadgeTone; descriptio
 const TOOLS: { name: string; scope: ApiTokenScope }[] = [
   { name: "list_projects", scope: "read" },
   { name: "get_project", scope: "read" },
+  { name: "list_servers", scope: "read" },
+  { name: "get_server", scope: "read" },
   { name: "list_deployments", scope: "read" },
   { name: "get_deployment_log", scope: "read" },
   { name: "list_containers", scope: "read" },
@@ -43,6 +45,7 @@ const TOOLS: { name: string; scope: ApiTokenScope }[] = [
   { name: "update_domain", scope: "admin" },
   { name: "remove_domain", scope: "admin" },
   { name: "sync_proxy", scope: "admin" },
+  { name: "server_action", scope: "admin" },
 ];
 
 export function ApiPage() {

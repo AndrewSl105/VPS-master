@@ -1,4 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
+import { useCurrentServer } from "../lib/current-server";
 
 /** Server the Docker pages, logs and terminals act on. "local" = the machine the panel runs on. */
 const ServerCtx = createContext("local");
@@ -23,4 +24,10 @@ export const serverApi = (serverId: string) => `/servers/${encodeURIComponent(se
 export function withServer(path: string, serverId: string | undefined) {
   if (!serverId || serverId === "local") return path;
   return `${path}${path.includes("?") ? "&" : "?"}server=${encodeURIComponent(serverId)}`;
+}
+
+/** Scope children to the server picked in the sidebar (pages outside /servers/:id, e.g. Terminal). */
+export function CurrentServerScope({ children }: { children: ReactNode }) {
+  const { id } = useCurrentServer();
+  return <ServerScope serverId={id}>{children}</ServerScope>;
 }

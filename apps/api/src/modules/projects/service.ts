@@ -5,7 +5,7 @@ import { db } from "../../db/client";
 import { deployments, projects } from "../../db/schema";
 import { COMPOSE_SERVICE_LABEL, containersOfProject, dockerOf, listAllContainers } from "../../lib/docker";
 import { HttpError } from "../../lib/errors";
-import { LOCAL_SERVER_ID } from "../../nodes/registry";
+import { LOCAL_SERVER_ID, nodes } from "../../nodes/registry";
 import { containerStats } from "../docker/stats";
 
 export type ProjectRow = typeof projects.$inferSelect;
@@ -38,6 +38,32 @@ export function latestDeployment(projectId: string): DeploymentRow | undefined {
     .orderBy(desc(deployments.queuedAt), desc(deployments.id))
     .get();
 }
+
+/** Remote calls for list views must not hang on a server that drops packets (SSH would wait ~20 s). */
+const REMOTE_LIST_TIMEOUT_MS = 4000;
+
+function within<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("timed out")), ms);
+    p.then(
+      (v) => (clearTimeout(t), resolve(v)),
+      (e) => (clearTimeout(t), reject(e)),
+    );
+  });
+}
+
+/**
+ * Run a Docker read for a list view. Local: as is (errors propagate, as before 0.11). Remote: null right
+ * away when the server isn't online, and null after a short timeout when it's slow.
+ */
+export async function quickRemote<T>(serverId: string, fn: () => Promise<T>): Promise<T | null> {
+  if (serverId === LOCAL_SERVER_ID) return fn();
+  if (nodes.status(serverId) !== "online") return null;
+  return within(fn(), REMOTE_LIST_TIMEOUT_MS).catch(() => null);
+}
+
+/** Image refs for rollback availability; null when unknown (never throws, never hangs on a remote server). */
+export const imageRefsQuick = (serverId: string) => quickRemote(serverId, () => localImageRefs(serverId)).catch(() => null);
 
 /** Image refs (repo:tag) present on a server; used to decide whether a rollback is possible. */
 export async function localImageRefs(serverId: string): Promise<Set<string>> {
@@ -113,9 +139,9 @@ export async function projectDtos(rows: ProjectRow[]): Promise<ProjectDto[]> {
           [
             id,
             await Promise.all([
-              // Local Docker down = a real error (as before). A remote server offline = status "unknown".
-              id === LOCAL_SERVER_ID ? listAllContainers(id) : listAllContainers(id).catch(() => null),
-              localImageRefs(id).catch(() => null),
+              // Local Docker down = a real error (as before). A remote server offline or slow = status "unknown".
+              quickRemote(id, () => listAllContainers(id)),
+              imageRefsQuick(id),
             ]),
           ] as const,
       ),

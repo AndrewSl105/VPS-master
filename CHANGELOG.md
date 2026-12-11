@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 — Multiple servers (SSH)
+
+Deploy to more servers than the one the panel runs on: add a server by IP and root password, and the panel sets it up and
+connects over SSH. Phases 1–4 below make up this release; the agent transport (servers behind NAT) follows in 0.12.
+
+### Multi-server, phase 4: MCP, server switcher, docs
+
+- **MCP**: new `list_servers`, `get_server` (read) and `server_action` (`check` / `sync_proxy` / `rekey`, admin). `list_containers`, `get_container_logs`, `container_action`, `get_server_status`, `cleanup_dry_run` and `run_cleanup` take an optional `server`; with several servers it's required and the error lists them. `list_projects` / `get_project` show the server; `check_domain_dns` tells which panel server the records point to. No MCP tool accepts a server password.
+- **Server switcher** in the sidebar: Containers, Images, Volumes, Networks, Disk, Metrics, Cleanup and Terminal act on the picked server (URL `/servers/:id/…`, remembered in the browser). Servers got Metrics and Cleanup tabs.
+- Projects show their server (badge) and a banner when it's unreachable; Overview lists servers; the top bar shows offline servers and changed host keys; the command palette has "Go to server", "Shell on server" and "Add server".
+- README "Servers" section, `docs/MULTI_SERVER.md` (transports, what is stored where, backups, moving the panel).
+- **Deprecated**: `/api/containers`, `/api/images`, `/api/volumes`, `/api/networks`, `/api/system/*`, `/api/security/exposure` (use `/api/servers/:serverId/…`); removed after 0.12. Old UI URLs (`/containers`, `/metrics`, `/cleanup` …) redirect to the local server's pages.
 
 ### Multi-server, phase 3: deploying to added servers
 

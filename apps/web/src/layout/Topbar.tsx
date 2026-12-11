@@ -5,11 +5,35 @@ import { useLogout, useMe, useOverview } from "../api/hooks";
 import { Button } from "../ui/Button";
 import { Kbd } from "../ui/Feedback";
 import { Icon, Logo } from "../ui/Icon";
+import { useServers } from "../api/servers";
 import { ALL_NAV_ITEMS } from "./nav";
+
+const SERVER_TAB_LABEL: Record<string, string> = {
+  containers: "Containers",
+  images: "Images",
+  volumes: "Volumes",
+  networks: "Networks",
+  disk: "Disk usage",
+  metrics: "Metrics",
+  cleanup: "Cleanup",
+  terminal: "Terminal",
+  settings: "Settings",
+};
 
 function useBreadcrumbs(): { label: string; to?: string }[] {
   const { pathname } = useLocation();
+  const servers = useServers();
   if (pathname === "/") return [{ label: "Overview" }];
+  if (pathname === "/servers") return [{ label: "Servers" }];
+  if (pathname === "/servers/new") return [{ label: "Servers", to: "/servers" }, { label: "Add server" }];
+  const sv = /^\/servers\/([^/]+)(?:\/([^/]+))?/.exec(pathname);
+  if (sv) {
+    const id = decodeURIComponent(sv[1]!);
+    const name = servers.data?.find((s) => s.id === id)?.name ?? id;
+    const crumbs: { label: string; to?: string }[] = [{ label: "Servers", to: "/servers" }, { label: name, to: sv[2] ? `/servers/${sv[1]}` : undefined }];
+    if (sv[2]) crumbs.push({ label: SERVER_TAB_LABEL[sv[2]] ?? sv[2] });
+    return crumbs;
+  }
   if (pathname === "/projects/new") return [{ label: "Projects", to: "/" }, { label: "New project" }];
   const project = /^\/projects\/([^/]+)/.exec(pathname);
   if (project) return [{ label: "Projects", to: "/" }, { label: decodeURIComponent(project[1]!) }];
@@ -25,6 +49,17 @@ export function Topbar({ onOpenPalette, onOpenMenu }: { onOpenPalette: () => voi
   const logout = useLogout();
   const navigate = useNavigate();
   const alerts = overview?.alerts ?? [];
+  const servers = useServers();
+  // A changed host key isn't an alert row (the connection is refused), but it needs attention just the same.
+  const keyChanged = (servers.data ?? []).filter((s) => s.status === "host_key_mismatch");
+  const offline = alerts.find((a) => a.kind === "server_offline");
+  const alertLink = offline?.serverId
+    ? `/servers/${offline.serverId}`
+    : alerts.some((a) => a.kind.startsWith("domain") || a.kind === "cert_expiring")
+      ? "/settings/domains"
+      : alerts.find((a) => a.serverId)
+        ? `/servers/${alerts.find((a) => a.serverId)!.serverId}/metrics`
+        : "/metrics";
 
   return (
     <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b-[1.5px] border-line bg-bg px-4 nav:gap-4 nav:px-5">
@@ -81,9 +116,20 @@ export function Topbar({ onOpenPalette, onOpenMenu }: { onOpenPalette: () => voi
         </span>
       </button>
 
+      {keyChanged.length > 0 && (
+        <Link
+          to={`/servers/${keyChanged[0]!.id}/settings`}
+          title="The SSH host key of this server changed; the panel stopped connecting to it."
+          className="hidden h-7 items-center gap-1.5 rounded-xs bg-failed-bg px-2.5 text-xs font-medium text-failed-fg no-underline sm:inline-flex"
+        >
+          <Icon name="shield" size={12} />
+          {keyChanged.length === 1 ? `${keyChanged[0]!.name}: host key changed` : `${keyChanged.length} servers: host key changed`}
+        </Link>
+      )}
+
       {alerts.length > 0 && (
         <Link
-          to={alerts.some((a) => a.kind.startsWith("domain") || a.kind === "cert_expiring") ? "/settings/domains" : "/metrics"}
+          to={alertLink}
           title={alerts.map((a) => a.message).join("\n")}
           className="hidden h-7 items-center gap-1.5 rounded-xs bg-building-bg px-2.5 text-xs font-medium text-building-fg no-underline sm:inline-flex"
         >

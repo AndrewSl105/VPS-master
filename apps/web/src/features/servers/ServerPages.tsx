@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, Outlet, useNavigate, useOutletContext, useParams } from "react-router";
 import { ONBOARDING_STEPS, type OnboardingState, type OnboardingStep, type ServerDto } from "@panel/shared";
 import type { ApiError } from "../../api/client";
@@ -19,12 +19,14 @@ import { Sparkline } from "../../ui/Sparkline";
 import { SudoDialog } from "../../ui/SudoDialog";
 import { Tabs } from "../../ui/Tabs";
 import { useToast } from "../../ui/Toast";
-import { TerminalPanel } from "../docker/TerminalPanel";
+import { lazyNamed } from "../../lib/lazy";
 import { Kpis } from "../overview/OverviewPage";
 import { NotFoundPage } from "../placeholder/PlaceholderPage";
 import { HealthBadge } from "../projects/status";
 
 const H1 = "text-[40px] leading-tight font-semibold tracking-[-0.02em]";
+// xterm is heavy: load it only when a shell is opened.
+const TerminalPanel = lazyNamed(() => import("../docker/TerminalPanel"), "TerminalPanel");
 
 export const STEP_LABEL: Record<OnboardingStep, string> = {
   connect: "Connect",
@@ -115,7 +117,7 @@ export function ServersPage() {
   );
 }
 
-function ServerCard({ server: s }: { server: ServerDto }) {
+export function ServerCard({ server: s }: { server: ServerDto }) {
   const k = s.kpi;
   return (
     <LinkCard to={`/servers/${s.id}`} className="p-5">
@@ -457,6 +459,8 @@ export const SERVER_TABS = [
   { path: "volumes", label: "Volumes" },
   { path: "networks", label: "Networks" },
   { path: "disk", label: "Disk" },
+  { path: "metrics", label: "Metrics" },
+  { path: "cleanup", label: "Cleanup" },
   { path: "terminal", label: "Terminal" },
   { path: "settings", label: "Settings" },
 ];
@@ -634,7 +638,11 @@ export function ServerTerminalTab() {
       </>
     );
   }
-  return <TerminalPanel target={{ kind: "host", serverId: server.id }} className="h-[min(640px,70vh)]" />;
+  return (
+    <Suspense fallback={<div className="p-5 font-mono text-xs text-muted">Loading terminal…</div>}>
+      <TerminalPanel target={{ kind: "host", serverId: server.id }} className="h-[min(640px,70vh)]" />
+    </Suspense>
+  );
 }
 
 export function ServerSettingsTab() {

@@ -3,6 +3,8 @@ import { Link } from "react-router";
 import type { HostSeries, LiveHostSample, MetricsRange } from "@panel/shared";
 import { useHostMetrics, useOverview, useProjectMetrics, useTopConsumers } from "../../api/hooks";
 import { wsUrl } from "../../api/ws";
+import { useEmbeddedInServer, useServerId, withServer } from "../../api/server-scope";
+import { useServer } from "../../api/servers";
 import { cn } from "../../lib/cn";
 import { formatBytes, formatRate } from "../../lib/format";
 import { EmptyState, Skeleton } from "../../ui/Feedback";
@@ -41,16 +43,17 @@ export function RangeTabs({ value, onChange }: { value: MetricsRange; onChange: 
 /** Live host samples over WebSocket (5s). */
 function useLiveHost(enabled: boolean) {
   const [samples, setSamples] = useState<LiveHostSample[]>([]);
+  const serverId = useServerId();
   useEffect(() => {
     if (!enabled) return;
     setSamples([]);
-    const ws = new WebSocket(wsUrl("/ws/metrics/live"));
+    const ws = new WebSocket(wsUrl(withServer("/ws/metrics/live", serverId)));
     ws.onmessage = (m) => {
       const msg = JSON.parse(String(m.data)) as { type: string; sample?: LiveHostSample };
       if (msg.type === "host" && msg.sample) setSamples((xs) => [...xs.slice(-720), msg.sample!]);
     };
     return () => ws.close();
-  }, [enabled]);
+  }, [enabled, serverId]);
   return samples;
 }
 
@@ -87,7 +90,15 @@ export function MetricsPage() {
   const { data: fetched, isPending } = useHostMetrics(range);
   const live = useLiveHost(range === "1h");
   const data = useMemo(() => (range === "1h" ? mergeLive(fetched, live) : fetched), [fetched, live, range]);
+  const serverId = useServerId();
+  const embedded = useEmbeddedInServer();
   const overview = useOverview();
+  const remote = useServer(serverId !== "local" ? serverId : undefined);
+  // Local: facts and KPIs from the overview; other servers: from the server itself.
+  const head =
+    serverId === "local"
+      ? overview.data && { name: overview.data.server.hostname, cores: overview.data.server.cpuCores, mem: overview.data.server.memTotal, kpi: overview.data.kpi }
+      : remote.data && { name: remote.data.name, cores: remote.data.cpuCount ?? 1, mem: remote.data.memTotal ?? 0, kpi: remote.data.kpi };
   const top = useTopConsumers();
   const diskPct = data ? data.diskUsed.map((v) => (v == null || !data.diskTotal ? null : (v / data.diskTotal) * 100)) : [];
   const rows = data ? sampleRows(data.ts.map((t, i) => i)) : [];
@@ -96,16 +107,20 @@ export function MetricsPage() {
     <>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[40px] leading-tight font-semibold tracking-[-0.02em]">Server</h1>
+          {embedded ? (
+            <h2 className="text-[22px] font-semibold">Metrics</h2>
+          ) : (
+            <h1 className="text-[40px] leading-tight font-semibold tracking-[-0.02em]">Server</h1>
+          )}
           <p className="mt-2 font-mono text-xs text-muted">
-            {overview.data ? `${overview.data.server.hostname} · ${overview.data.server.cpuCores} vCPU · ${formatBytes(overview.data.server.memTotal)} RAM` : " "}
+            {head ? `${head.name} · ${head.cores} vCPU · ${formatBytes(head.mem)} RAM` : " "}
             {range === "1h" && live.length > 0 && <span className="text-live-fg"> · ● live</span>}
           </p>
         </div>
         <RangeTabs value={range} onChange={setRange} />
       </div>
 
-      <div className="mt-8">{overview.data ? <Kpis kpi={overview.data.kpi} cores={overview.data.server.cpuCores} /> : <Skeleton className="h-[188px]" />}</div>
+      <div className="mt-8">{head?.kpi ? <Kpis kpi={head.kpi} cores={head.cores} /> : <Skeleton className="h-[188px]" />}</div>
 
       {isPending || !data ? (
         <div className="mt-8 grid gap-6 lg:grid-cols-2">

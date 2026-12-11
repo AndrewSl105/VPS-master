@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { Outlet, useNavigate, useOutletContext, useParams } from "react-router";
+import { Link, Outlet, useNavigate, useOutletContext, useParams } from "react-router";
 import type { ProjectDto } from "@panel/shared";
 import type { ApiError } from "../../api/client";
 import { useDeploy, useProject, useProjectAction } from "../../api/hooks";
 import { ServerScope } from "../../api/server-scope";
+import { useServers } from "../../api/servers";
+import { StatusDot } from "../../layout/Sidebar";
 import { formatRelative } from "../../lib/format";
 import { SplitButton } from "../../ui/Controls";
 import { Callout, Skeleton } from "../../ui/Feedback";
@@ -66,6 +68,9 @@ export function ProjectLayout() {
   const { data: project, isPending, error } = useProject(slug);
   const cmd = useProjectCommands(project);
   const [confirmStop, setConfirmStop] = useState(false);
+  const servers = useServers();
+  const server = servers.data?.find((s) => s.id === project?.serverId);
+  const showServer = (servers.data?.length ?? 0) > 1;
 
   if (isPending) {
     return (
@@ -95,6 +100,16 @@ export function ProjectLayout() {
           <div className="flex flex-wrap items-center gap-3.5">
             <h1 className="truncate text-[40px] leading-tight font-semibold tracking-[-0.02em]">{project.name}</h1>
             <HealthBadge project={project} />
+            {server && showServer && (
+              <Link
+                to={`/servers/${server.id}`}
+                className="inline-flex h-6 items-center gap-1.5 rounded-xs border-[1.5px] border-line-soft px-2 text-xs text-fg no-underline hover:border-line"
+                title={`Runs on ${server.name}`}
+              >
+                <StatusDot status={server.status} />
+                <Icon name="server" size={12} /> {server.name}
+              </Link>
+            )}
           </div>
           <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-muted">
             {project.repoWebUrl ? (
@@ -130,6 +145,19 @@ export function ProjectLayout() {
           ]}
         />
       </div>
+
+      {server && server.transport !== "local" && server.status !== "online" && (
+        <div className="mt-6">
+          <Callout tone="warn">
+            <Icon name="alert" className="mt-0.5 shrink-0" />
+            <span>
+              Server <Link to={`/servers/${server.id}`}>{server.name}</Link> is unreachable
+              {server.lastSeenAt ? ` since ${formatRelative(server.lastSeenAt)}` : ""}
+              {server.statusMessage ? `: ${server.statusMessage}` : "."} The project keeps running there; deploys and live data resume when it's back.
+            </span>
+          </Callout>
+        </div>
+      )}
 
       <div className="mt-7">
         <Tabs label="Project" items={PROJECT_TABS.map((t) => ({ label: t.label, to: t.path ? `${base}/${t.path}` : base, end: !t.path }))} />
