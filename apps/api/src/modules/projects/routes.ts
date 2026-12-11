@@ -23,7 +23,7 @@ import { projectPaths } from "../../lib/paths";
 import { compose, composeLocation, composeServiceNames } from "../deploy/compose";
 import { deployQueue } from "../deploy/queue";
 import { checkout, ensureRepo, fetchRef, fileExistsAt, generateDeployKey, gitAuth, lsRemote, randomSecret, revParse } from "../git/git";
-import { syncCaddy } from "../domains/caddy";
+import { removeProjectProxyNetwork, syncCaddy } from "../domains/caddy";
 import { getProject, projectDto, projectDtos } from "./service";
 
 function uniqueSlug(base: string): string {
@@ -199,6 +199,7 @@ export async function projectRoutes(app: FastifyInstance) {
           .map((i) => docker.getImage(i.Id).remove({ force: true })),
       );
     }
+    await removeProjectProxyNetwork(p.slug);
     fs.rmSync(projectPaths(p.slug).base, { recursive: true, force: true });
     db.delete(projects).where(eq(projects.id, p.id)).run();
     invalidateContainerCache();

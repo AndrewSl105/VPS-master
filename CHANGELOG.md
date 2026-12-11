@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — One proxy network per project
+
+- **Projects no longer share a network.** Services with a domain used to join the shared `panel_proxy` network, where Docker DNS answers a service name with every project's container of that name: with two projects that both have a `be` (e.g. production and staging of one app), a container could reach the other project's `be` instead of its own. Each project now gets its own network `panel_proxy_<slug>` with only its proxied services and Caddy on it. `panel_proxy` stays for the panel and Caddy.
+- Caddy is connected to a project's network when the project is deployed or gets a domain, and again on every proxy sync (startup, every 5 minutes), so a recreated Caddy container finds its way back. Deleting a project removes its network. `panel_proxy_*` networks are protected on the Docker page like `panel_proxy`.
+- Existing projects move to their own network on their next deploy (their proxied containers are recreated once); until then they keep working through `panel_proxy`.
+
 ## Unreleased — Deploy only what changed
 
 - **Unchanged services are no longer restarted.** After the build, each service's new image is compared with the image its running container uses — by content (layers + config), not image ID, which changes on every build with the containerd store and provenance attestations; when they match the service keeps its current snapshot tag, so `compose up` leaves the container running. Only services with a new image (or changed env / compose config) are recreated. The deploy log lists "Changed images".

@@ -5,14 +5,80 @@ import { asc, eq, inArray } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { db } from "../../db/client";
 import { domains, projects } from "../../db/schema";
-import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, docker } from "../../lib/docker";
+import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, docker, SYSTEM_LABEL } from "../../lib/docker";
 
 export const CADDY_SOCKET = process.env.CADDY_ADMIN_SOCKET ?? "/run/caddy-admin/admin.sock";
+/** The panel's own network (panel + Caddy). Projects used to share it; now each has its own, below. */
 export const PROXY_NETWORK = "panel_proxy";
 const CADDY_HOST = process.env.CADDY_HOST ?? "caddy";
+const CADDY_CONTAINER = process.env.CADDY_CONTAINER ?? "panel-caddy";
 
-/** Network alias a service gets on panel_proxy; Caddy dials `<alias>:<port>`. */
+/** Network alias a service gets on its project's proxy network; Caddy dials `<alias>:<port>`. */
 export const proxyAlias = (slug: string, service: string) => `p-${slug}-${service}`.toLowerCase().replace(/[^a-z0-9.-]/g, "-");
+
+/**
+ * Network between Caddy and one project's services that have a domain. Per project, not shared: on a
+ * shared network every project's `be`, `web`, `db`… answer to the same service name, so a container
+ * could reach another project's service with the same name (Docker DNS returns all of them).
+ */
+export const projectProxyNetwork = (slug: string) => `${PROXY_NETWORK}_${slug}`.toLowerCase().replace(/[^a-z0-9_.-]/g, "-");
+
+/** The panel's network or a project proxy network: managed by the panel, not removable from the UI. */
+export const isProxyNetwork = (name: string) => name === PROXY_NETWORK || name.startsWith(`${PROXY_NETWORK}_`);
+
+const alreadyThere = (err: unknown) => /already exists|already attached|endpoint with name/i.test((err as Error)?.message ?? "");
+
+/**
+ * Create the project's proxy network if needed and connect Caddy to it. Throws if the network cannot be
+ * created (a deploy that needs it cannot start); returns an error message if Caddy could not be connected
+ * (routes to this project fail until it is; every syncCaddy retries).
+ */
+export async function ensureProjectProxyNetwork(slug: string): Promise<{ name: string; caddyError: string | null }> {
+  const name = projectProxyNetwork(slug);
+  let info = await docker
+    .getNetwork(name)
+    .inspect()
+    .catch(() => null);
+  if (!info) {
+    await docker
+      .createNetwork({ Name: name, Driver: "bridge", CheckDuplicate: true, Labels: { [SYSTEM_LABEL]: "system", "panel.project": slug } })
+      .catch((err) => {
+        if (!alreadyThere(err)) throw err;
+      });
+    info = await docker.getNetwork(name).inspect();
+  }
+  const containers = Object.values((info.Containers ?? {}) as Record<string, { Name?: string }>);
+  if (containers.some((c) => c.Name === CADDY_CONTAINER)) return { name, caddyError: null };
+  const caddyError = await docker
+    .getNetwork(name)
+    .connect({ Container: CADDY_CONTAINER })
+    .then(
+      () => null,
+      (err) => (alreadyThere(err) ? null : `Could not connect ${CADDY_CONTAINER} to ${name}: ${(err as Error).message}`),
+    );
+  return { name, caddyError };
+}
+
+/** Make sure Caddy is on the proxy network of every project with a domain (e.g. after Caddy was recreated). */
+export async function ensureProxyNetworks(log?: FastifyBaseLogger) {
+  const slugs = db
+    .selectDistinct({ slug: projects.slug })
+    .from(domains)
+    .innerJoin(projects, eq(projects.id, domains.projectId))
+    .all()
+    .map((r) => r.slug);
+  for (const slug of slugs) {
+    const res = await ensureProjectProxyNetwork(slug).catch((err: Error) => ({ name: projectProxyNetwork(slug), caddyError: err.message }));
+    if (res.caddyError) log?.warn(res.caddyError);
+  }
+}
+
+/** Disconnect Caddy from a project's proxy network and remove it (project deleted). Best effort. */
+export async function removeProjectProxyNetwork(slug: string) {
+  const net = docker.getNetwork(projectProxyNetwork(slug));
+  await net.disconnect({ Container: CADDY_CONTAINER, Force: true }).catch(() => undefined);
+  await net.remove().catch(() => undefined);
+}
 
 function admin(method: string, path: string, body?: unknown): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
@@ -140,6 +206,8 @@ let lastPushed = "";
 /** Push config to Caddy if it differs from what Caddy runs now. Returns null on success or an error message. */
 export async function syncCaddy(log?: FastifyBaseLogger, force = false): Promise<string | null> {
   if (!caddyAvailable()) return "Caddy admin socket not found (is the caddy container running with the panel's compose file?)";
+  // A recreated Caddy container (install.sh --update) has lost its project networks: reconnect first.
+  await ensureProxyNetworks(log);
   const desired = buildCaddyConfig();
   const desiredText = JSON.stringify(desired);
   try {
@@ -170,17 +238,20 @@ export function startCaddySync(log: FastifyBaseLogger) {
   setInterval(() => void syncCaddy(log), 5 * 60_000).unref();
 }
 
-/** Connect running containers of a service to panel_proxy (with its alias) right away. */
+/** Connect running containers of a service to its project's proxy network (with its alias) right away. */
 export async function attachServiceToProxy(slug: string, service: string) {
+  // Best effort throughout: the next deploy attaches it via the compose override anyway.
+  const ensured = await ensureProjectProxyNetwork(slug).catch(() => null);
+  if (!ensured) return;
   const list = await docker
     .listContainers({
-    all: true,
+      all: true,
       filters: { label: [`${COMPOSE_PROJECT_LABEL}=${slug}`, `${COMPOSE_SERVICE_LABEL}=${service}`] },
     })
-    .catch(() => []); // best effort: the next deploy attaches it via the compose override anyway
-  const net = docker.getNetwork(PROXY_NETWORK);
+    .catch(() => []);
+  const net = docker.getNetwork(ensured.name);
   for (const c of list) {
-    if (c.NetworkSettings?.Networks?.[PROXY_NETWORK]) continue;
+    if (c.NetworkSettings?.Networks?.[ensured.name]) continue;
     await net.connect({ Container: c.Id, EndpointConfig: { Aliases: [proxyAlias(slug, service)] } }).catch(() => undefined);
   }
 }

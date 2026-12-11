@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { serializeDotenv, type DeployStep } from "@panel/shared";
 import { db } from "../../db/client";
 import { deployments, domains, projects } from "../../db/schema";
-import { proxyAlias } from "../domains/caddy";
+import { ensureProjectProxyNetwork, projectProxyNetwork, proxyAlias } from "../domains/caddy";
 import { decrypt, encrypt } from "../../lib/crypto";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, containerLogTail, docker, imageExists, invalidateContainerCache } from "../../lib/docker";
 import { ensureDir, projectPaths } from "../../lib/paths";
@@ -201,12 +201,19 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     const domainServices = [
       ...new Set(db.select({ s: domains.serviceName }).from(domains).where(eq(domains.projectId, project.id)).all().map((d) => d.s)),
     ].filter((s) => services[s]);
+    const proxyNetwork = projectProxyNetwork(project.slug);
+    if (domainServices.length) {
+      // The project's own network to Caddy (created here on first use; the override declares it external).
+      const { caddyError } = await ensureProjectProxyNetwork(project.slug);
+      if (caddyError) log.line(`${caddyError}. Its domains will not be reachable until Caddy is connected.`, "err");
+    }
     writeOverride(
       project,
       imageTags,
       domainServices.map((s) => ({ service: s, alias: proxyAlias(project.slug, s), networks: Object.keys(services[s]!.networks ?? {}) })),
+      proxyNetwork,
     );
-    if (domainServices.length) log.info(`Attaching ${domainServices.join(", ")} to panel_proxy for domains`);
+    if (domainServices.length) log.info(`Attaching ${domainServices.join(", ")} to ${proxyNetwork} for domains`);
 
     // 5. Up
     update(dep.id, { status: "deploying" });

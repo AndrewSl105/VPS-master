@@ -24,8 +24,10 @@ import { resolveEnv } from "../env/service";
 import { containerStats } from "./stats";
 import { exposureWarnings, portExposure, ufwStatus } from "./exposure";
 import { domains } from "../../db/schema";
+import { isProxyNetwork } from "../domains/caddy";
 
-const BUILTIN_NETWORKS = new Set(["bridge", "host", "none", "panel_proxy"]);
+const BUILTIN_NETWORKS = new Set(["bridge", "host", "none"]);
+const isBuiltinNetwork = (name: string) => BUILTIN_NETWORKS.has(name) || isProxyNetwork(name);
 const SNAPSHOT_TAG = /^(.+)-([a-zA-Z0-9_.-]+):([0-9a-f]{7})$/;
 
 type ProjectRef = { id: string; name: string; slug: string };
@@ -302,7 +304,7 @@ export async function dockerRoutes(app: FastifyInstance) {
         name: n.Name,
         driver: n.Driver,
         scope: n.Scope,
-        builtin: BUILTIN_NETWORKS.has(n.Name),
+        builtin: isBuiltinNetwork(n.Name),
         createdAt: n.Created,
         containers: Object.entries(n.Containers ?? {}).map(([id, c]) => ({ id, name: c.Name, ipv4: c.IPv4Address?.split("/")[0] || null })),
       }))
@@ -316,7 +318,7 @@ export async function dockerRoutes(app: FastifyInstance) {
       .catch(() => {
         throw new HttpError(404, "not_found", "Network not found");
       });
-    if (BUILTIN_NETWORKS.has(net.Name)) throw new HttpError(403, "protected", "Built-in network");
+    if (isBuiltinNetwork(net.Name)) throw new HttpError(403, "protected", "Built-in network");
     if (Object.keys(net.Containers ?? {}).length) throw new HttpError(409, "in_use", "Network has connected containers");
     await docker.getNetwork(net.Id).remove();
     audit(req, { action: "network.remove", targetType: "network", targetId: net.Name });
