@@ -29,3 +29,14 @@ export function audit(req: FastifyRequest, entry: AuditEntry) {
     req.log.error({ err }, "failed to write audit log");
   }
 }
+
+/** Audit entry written by the panel itself (background jobs), without a request. */
+export function auditSystem(entry: AuditEntry) {
+  try {
+    db.insert(auditLog)
+      .values({ id: ulid(), userId: entry.userId ?? null, ip: null, action: entry.action, targetType: entry.targetType, targetId: entry.targetId, meta: entry.meta })
+      .run();
+  } catch {
+    /* never let auditing break the job */
+  }
+}

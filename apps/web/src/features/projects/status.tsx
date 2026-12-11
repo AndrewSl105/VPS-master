@@ -59,4 +59,5 @@ export const TRIGGER_LABEL: Record<DeploymentDto["trigger"], string> = {
   webhook: "Push",
   rollback: "Rollback",
   env_change: "Env change",
+  restore: "Server rebuild",
 };

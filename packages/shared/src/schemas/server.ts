@@ -11,7 +11,7 @@ export const serverNameSchema = z
   .max(60)
   .regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]*$/, "Letters, digits, space, . _ -");
 
-export const ONBOARDING_STEPS = ["connect", "inspect", "ports", "key", "docker", "dirs", "stack", "agent", "ips", "verify", "ready"] as const;
+export const ONBOARDING_STEPS = ["connect", "inspect", "ports", "key", "docker", "dirs", "stack", "agent", "ips", "verify", "ready", "projects"] as const;
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
 
 /** Start onboarding over SSH. Exactly one of password / privateKey. Never stored. */
@@ -79,6 +79,20 @@ export const removeServerSchema = z.object({
   removeVolumes: z.boolean().default(false),
 });
 
+/**
+ * Rebuild a reinstalled server: set it up again and redeploy all its projects. Over SSH this needs the
+ * password or a key again (a reinstall wipes the panel's key); "agent" returns a one-time install command.
+ */
+export const reprovisionSchema = z
+  .object({
+    via: z.enum(["ssh", "agent"]).default("ssh"),
+    password: z.string().min(1).max(1024).optional(),
+    privateKey: z.string().min(1).max(16 * 1024).optional(),
+    passphrase: z.string().max(1024).optional(),
+    allowBusyPorts: z.boolean().default(false),
+  })
+  .refine((v) => v.via === "agent" || !!v.password !== !!v.privateKey, { message: "Enter the password or a private key", path: ["password"] });
+
 export const acceptHostKeySchema = z.object({ fingerprint: z.string().startsWith("SHA256:") });
 
 export type ServerTransport = "local" | "ssh" | "agent";
@@ -113,6 +127,8 @@ export interface ServerDto {
   agentConnected: boolean;
   /** The panel has an SSH key for this server (SSH transport, or fallback for the agent). */
   hasSshAccess: boolean;
+  /** A rebuild was requested and waits for the agent to connect (agent path). */
+  reprovisionPending: boolean;
   /** Present while onboarding runs or after it failed. */
   onboarding: OnboardingState | null;
 }

@@ -13,6 +13,7 @@ import { parsePublicIpv4, parsePublicIpv6 } from "../domains/dns";
 import { generateDeployKey } from "../git/git";
 import { hostSamplers } from "../host/sampler";
 import { installAgentOverSsh } from "./agent-ops";
+import { restoreProjects } from "./reprovision";
 import { NODE_CADDY_ADMIN_DIR, NODE_CADDYFILE, NODE_STACK_PROJECT, nodeBootstrapScript, nodeDirs, nodeStackCompose } from "./stack";
 
 const CONFIRM_TIMEOUT_MS = 10 * 60_000;
@@ -29,6 +30,8 @@ export interface OnboardingOptions {
   autoName: boolean;
   /** After setup: keep using SSH, or install the agent and switch to it. */
   transport?: "ssh" | "agent";
+  /** Rebuild: after setup, redeploy every project of the server (step "projects"). */
+  restoreProjects?: boolean;
   /** Tests: run only these steps. */
   onlySteps?: OnboardingStep[];
 }
@@ -149,7 +152,8 @@ export class OnboardingJob {
         const skip =
           (step !== "connect" && i < from) ||
           (this.opts.onlySteps && !this.opts.onlySteps.includes(step)) ||
-          (step === "agent" && this.opts.transport !== "agent");
+          (step === "agent" && this.opts.transport !== "agent") ||
+          (step === "projects" && !this.opts.restoreProjects);
         if (skip) {
           entry.status = "skipped";
           continue;
@@ -434,6 +438,11 @@ export class OnboardingJob {
       if (hello.code === 0) this.line("Test container hello-world ran and was removed");
       else this.line(`Test container could not run (${(hello.stderr || hello.stdout).trim().split("\n").at(-1)}); Docker itself works, continuing`, "err");
       this.setRow({ dockerVersion: info.ServerVersion ?? "unknown" });
+    },
+
+    projects: async () => {
+      const r = restoreProjects(this.serverId, (l) => this.line(l));
+      this.line(`${r.queued.length} project(s) redeploying, ${r.skipped.length} skipped. Follow them on their Deploys tabs.`);
     },
 
     ready: async () => {

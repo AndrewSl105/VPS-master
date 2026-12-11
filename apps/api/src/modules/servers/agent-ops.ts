@@ -27,7 +27,7 @@ export async function installAgentOverSsh(t: SshTransport, serverId: string, onL
   if (!version) throw new Error("This panel build has no agent binaries (build them with `pnpm agent:build`)");
   const panelUrl = panelPublicUrl();
   if (!/^https?:\/\/[A-Za-z0-9.\-:[\]]+$/.test(panelUrl)) throw new Error("Set PANEL_DOMAIN so the agent knows how to reach the panel");
-  const { token } = createJoinToken(serverId);
+  const { token } = createJoinToken(serverId, "install agent over SSH");
   const row = nodes.server(serverId);
   const script = `${nodeDirs(row.dataDir).stack}/install-agent.sh`;
   await t.fs.mkdirp(nodeDirs(row.dataDir).stack, 0o700);

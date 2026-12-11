@@ -50,6 +50,7 @@ export const STEP_LABEL: Record<OnboardingStep, string> = {
   ips: "Public IPs",
   verify: "Verify",
   ready: "Ready",
+  projects: "Projects",
 };
 
 const isProvisioned = (s: ServerDto) => s.transport === "local" || (!!s.dockerVersion && s.status !== "onboarding");
@@ -837,7 +838,7 @@ export function ServerSettingsTab() {
                         (onError) =>
                           m.acceptHostKey.mutate(probe.data!.presented!, {
                             onSuccess: () => {
-                              toast("New host key accepted");
+                              toast("New host key accepted. If the server was reinstalled, rebuild it below.");
                               setProbing(false);
                             },
                             onError,
@@ -855,6 +856,7 @@ export function ServerSettingsTab() {
         </Section>
       )}
 
+      {!local && <RebuildSection server={server} />}
       {!local && <ServerDangerZone server={server} />}
       {sudo.dialog}
     </>
@@ -980,6 +982,141 @@ function TransportSection({ server }: { server: ServerDto }) {
           <label className="flex items-center gap-3 text-sm">
             <Switch checked={removeAgent} onChange={setRemoveAgent} label="Remove the agent" /> Also remove the agent from the server
           </label>
+        )}
+      </Modal>
+      {sudo.dialog}
+    </Section>
+  );
+}
+
+/**
+ * After a reinstall (new host key accepted) or a lost disk: set the server up again and redeploy all
+ * its projects at their last live commit with the same env. Volumes and ./data come back empty.
+ */
+function RebuildSection({ server }: { server: ServerDto }) {
+  const m = useServerMutations(server.id);
+  const { toast } = useToast();
+  const canSsh = !!server.host && !!server.hostKeyFingerprint;
+  const [via, setVia] = useState<"ssh" | "agent">(canSsh ? "ssh" : "agent");
+  const [auth, setAuth] = useState<"password" | "key">("password");
+  const [password, setPassword] = useState("");
+  const [privateKey, setPrivateKey] = useState("");
+  const [open, setOpen] = useState(false);
+  const [command, setCommand] = useState<string | null>(null);
+  const sudo = useSudoRetry(`Rebuilding ${server.name}.`);
+  const keyChanged = server.status === "host_key_mismatch";
+
+  const start = () =>
+    sudo.run(
+      (onError) =>
+        m.reprovision.mutate(
+          via === "ssh" ? (auth === "password" ? { via, password } : { via, privateKey }) : { via },
+          {
+            onSuccess: (r) => {
+              setPassword("");
+              setPrivateKey("");
+              if (r.via === "agent") setCommand(r.command);
+              else {
+                setOpen(false);
+                toast("Rebuilding: follow the steps at the top of the page");
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }
+            },
+            onError,
+          },
+        ),
+      (e) => toast(e.message, "error"),
+    );
+
+  return (
+    <Section title="Rebuild server" description="The server was reinstalled or lost its disk? Set it up again and bring every project back.">
+      <div className="flex max-w-[680px] flex-col gap-3 text-sm">
+        <p className="text-muted">
+          Docker and the node stack are installed again, then each of the {server.projectCount} project(s) is redeployed at the commit of its last live deploy, with
+          the same env. Domains wait for their DNS check and get new certificates by themselves.{" "}
+          <strong className="text-fg">Volumes and files like ./data come back empty</strong> (restore them from backups).
+        </p>
+        {keyChanged && <p className="text-failed-fg">Accept the server's new host key above first.</p>}
+        {server.reprovisionPending && !command && <p className="text-building-fg">A rebuild with the agent command is waiting for the agent to connect.</p>}
+        <div>
+          <Button disabled={keyChanged} onClick={() => setOpen(true)}>
+            <Icon name="refresh" /> Rebuild server…
+          </Button>
+        </div>
+      </div>
+      <Modal
+        open={open}
+        onOpenChange={(o) => {
+          setOpen(o);
+          if (!o) setCommand(null);
+        }}
+        title={`Rebuild ${server.name}`}
+        description="A reinstall removes the panel's SSH key from the server, so log in once more."
+        footer={
+          command ? (
+            <Button onClick={() => (setOpen(false), setCommand(null))}>Close</Button>
+          ) : (
+            <>
+              <Button onClick={() => setOpen(false)}>Cancel</Button>
+              <Button
+                variant="primary"
+                loading={m.reprovision.isPending}
+                disabled={via === "ssh" && (auth === "password" ? !password : !privateKey)}
+                onClick={start}
+              >
+                {via === "ssh" ? "Rebuild" : "Get the command"}
+              </Button>
+            </>
+          )
+        }
+      >
+        {command ? (
+          <div className="flex flex-col gap-3 text-sm">
+            <CopyField label="Run on the server (as root)" value={command} />
+            <p className="text-muted">Valid for one hour, works once. When the agent connects, the projects are redeployed automatically.</p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4 text-sm">
+            <div className="flex gap-5">
+              {(
+                [
+                  ["ssh", "With the password (SSH)", !canSsh],
+                  ["agent", "With the agent command", false],
+                ] as const
+              ).map(([k, label, disabled]) => (
+                <label key={k} className={cn("flex items-center gap-2", disabled ? "opacity-50" : "cursor-pointer")}>
+                  <input type="radio" name="rebuild-via" disabled={disabled} checked={via === k} onChange={() => setVia(k)} className="accent-[var(--fg)]" />
+                  {label}
+                </label>
+              ))}
+            </div>
+            {via === "ssh" && (
+              <>
+                <div className="flex gap-5">
+                  {(
+                    [
+                      ["password", "Password"],
+                      ["key", "Private key"],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <label key={k} className="flex cursor-pointer items-center gap-2">
+                      <input type="radio" name="rebuild-auth" checked={auth === k} onChange={() => setAuth(k)} className="accent-[var(--fg)]" />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+                {auth === "password" ? (
+                  <Field label={`Password of ${server.username}@${server.host}`}>
+                    {(p) => <Input {...p} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />}
+                  </Field>
+                ) : (
+                  <Field label="Private key">
+                    {(p) => <Textarea {...p} value={privateKey} onChange={(e) => setPrivateKey(e.target.value)} spellCheck={false} />}
+                  </Field>
+                )}
+              </>
+            )}
+          </div>
         )}
       </Modal>
       {sudo.dialog}

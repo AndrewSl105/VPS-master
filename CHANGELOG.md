@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — Rebuild a server from scratch
+
+A server was reinstalled (or its disk died)? **Server → Settings → Rebuild server** brings it back:
+
+- Accept its new SSH host key first (the panel refuses to connect until you do), then rebuild **with the password** (setup runs again over SSH and reinstalls the panel's existing key) or **with the agent command** (one-time command; the rebuild continues when the agent connects).
+- Docker and the node stack are installed again; then **every project of the server is redeployed** at the commit of its last live deploy **with that deploy's exact env** (new deploy mode "restore", shown as "Server rebuild": built again, since the old images are gone). Projects that never went live are listed as skipped.
+- Their domains go back to "waiting for DNS", are re-checked every minute and get new certificates by themselves.
+- Volumes and untracked files (`./data`) come back empty: the rebuild says so before it starts. Restoring them from backups comes with the Backups feature.
+- New setup step "Projects"; audit `server.reprovision`; migration `0006` (`servers.reprovision_at`).
+
 ## 0.12.0 — Agent
 
 Servers can now be connected through **panel-agent**, a small Go service on the server that connects *out* to the

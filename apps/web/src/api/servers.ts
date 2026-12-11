@@ -71,6 +71,14 @@ export function useServerMutations(id: string) {
       mutationFn: () => api(`${base}/docker/restart`, { method: "POST" }),
       onSuccess: inv,
     }),
+    reprovision: useMutation<
+      { via: "ssh" } | { via: "agent"; command: string; expiresAt: string },
+      ApiError,
+      { via: "ssh" | "agent"; password?: string; privateKey?: string; passphrase?: string; allowBusyPorts?: boolean }
+    >({
+      mutationFn: (body) => api(`${base}/reprovision`, { method: "POST", body }),
+      onSuccess: inv,
+    }),
     updateAgent: useMutation<{ from: string; to: string }, ApiError, void>({
       mutationFn: () => api(`${base}/agent/update`, { method: "POST" }),
       onSuccess: inv,

@@ -22,7 +22,8 @@ export interface MeResponse {
 export type ProjectHealth = "live" | "building" | "failed" | "partial" | "stopped" | "new" | "unknown";
 
 export type DeploymentStatus = "queued" | "building" | "deploying" | "live" | "failed" | "cancelled";
-export type DeploymentTrigger = "manual" | "webhook" | "rollback" | "env_change";
+/** "restore": the server was rebuilt from scratch and the project is brought back (phase 9.4). */
+export type DeploymentTrigger = "manual" | "webhook" | "rollback" | "env_change" | "restore";
 /** "sync" only on remote servers: the commit's files are copied to the node. */
 export type DeployStep = "fetch" | "sync" | "env" | "build" | "tag" | "up" | "healthcheck";
 
@@ -36,7 +37,8 @@ export interface DeploymentDto {
   commitMessage: string | null;
   commitAuthor: string | null;
   trigger: DeploymentTrigger;
-  mode: "latest" | "redeploy" | "rollback";
+  /** restore: the commit and env of a live deployment, rebuilt (its images are gone with the server). */
+  mode: "latest" | "redeploy" | "rollback" | "restore";
   status: DeploymentStatus;
   failedStep: DeployStep | null;
   rollbackOfId: string | null;

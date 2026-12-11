@@ -22,6 +22,7 @@ import { generateDeployKey } from "../git/git";
 import { hostSamplers } from "../host/sampler";
 import { agentHub } from "../../nodes/agent/hub";
 import { bundledAgentVersion } from "../agents/routes";
+import { reprovisionPending } from "./reprovision";
 import { addAuthorizedKey, forgetOnboarding, onboardingJob, removeAuthorizedKey, startOnboarding } from "./onboarding";
 import { NODE_CADDY_ADMIN_DIR, NODE_DATA_DIR, NODE_STACK_PROJECT, nodeDirs } from "./stack";
 
@@ -62,6 +63,7 @@ export function serverDto(row: ServerRow): ServerDto {
     })(),
     agentConnected: !!agentHub.session(row.id),
     hasSshAccess: !!(row.sshPrivateKeyEnc && row.hostKeyFingerprint),
+    reprovisionPending: reprovisionPending(row),
     onboarding: job && job.state.status !== "done" ? job.snapshot() : null,
   };
 }

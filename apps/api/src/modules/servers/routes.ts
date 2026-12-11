@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { acceptHostKeySchema, confirmHostKeySchema, switchTransportSchema, type OnboardingEvent } from "@panel/shared";
 import { restartDocker, switchTransport, updateAgent } from "./agent-ops";
+import { reprovisionServer } from "./reprovision";
 import { audit } from "../../lib/audit";
 import { HttpError } from "../../lib/errors";
 import { nodes } from "../../nodes/registry";
@@ -88,6 +89,14 @@ export async function serverRoutes(app: FastifyInstance) {
     const status = await restartDocker(req.params.serverId);
     audit(req, { action: "server.docker_restart", targetType: "server", targetId: req.params.serverId, meta: { ok: status.ok } });
     return status;
+  });
+
+  /** Rebuild a reinstalled server: set it up again and redeploy all its projects. */
+  app.post<P>("/servers/:serverId/reprovision", async (req) => {
+    requireSudo(req, "Confirm your password to rebuild the server");
+    const r = reprovisionServer(req.params.serverId, req.body, req.log);
+    audit(req, { action: "server.reprovision", targetType: "server", targetId: req.params.serverId, meta: { via: r.via } });
+    return r;
   });
 
   app.post<P>("/servers/:serverId/agent/update", async (req) => {

@@ -74,6 +74,8 @@ export const servers = sqliteTable("servers", {
   memTotal: integer("mem_total"),
   dataDir: text("data_dir").notNull(), // /var/lib/panel for local, /var/lib/panel-node for the rest
   lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
+  /** Rebuild requested (agent path): when the agent connects again, its projects are redeployed. */
+  reprovisionAt: integer("reprovision_at", { mode: "timestamp_ms" }),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
@@ -116,8 +118,8 @@ export const deployments = sqliteTable("deployments", {
   commitSha: text("commit_sha"), // null until fetched
   commitMessage: text("commit_message"),
   commitAuthor: text("commit_author"),
-  trigger: text("trigger", { enum: ["manual", "webhook", "rollback", "env_change"] }).notNull(),
-  mode: text("mode", { enum: ["latest", "redeploy", "rollback"] }).notNull(),
+  trigger: text("trigger", { enum: ["manual", "webhook", "rollback", "env_change", "restore"] }).notNull(),
+  mode: text("mode", { enum: ["latest", "redeploy", "rollback", "restore"] }).notNull(),
   status: text("status", {
     enum: ["queued", "building", "deploying", "live", "failed", "cancelled"],
   }).notNull().default("queued"),

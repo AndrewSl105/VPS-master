@@ -80,7 +80,9 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     const paths = projectPaths(node, project.slug);
     log.info(`Server: ${server.name} (${server.transport})`);
     log.info(
-      dep.mode === "rollback"
+      dep.mode === "restore"
+        ? `Restore of ${shortSha(dep.commitSha ?? "")} after the server was rebuilt (same env as deployment ${dep.rollbackOfId}; images are rebuilt)`
+        : dep.mode === "rollback"
         ? `Rollback to ${shortSha(dep.commitSha ?? "")} (deployment ${dep.rollbackOfId}) — no rebuild`
         : dep.mode === "redeploy"
           ? `Redeploy of ${shortSha(dep.commitSha ?? "")} (no pull)`
@@ -139,7 +141,8 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
         throw new Error(`Compose file not found: ${path.posix.join(project.rootDir, project.composePath)}`);
       }
       let snap: ResolvedSnapshot;
-      if (dep.mode === "rollback") {
+      // rollback and restore bring back the exact env of the target deployment.
+      if (dep.mode === "rollback" || dep.mode === "restore") {
         if (!target?.envResolvedEnc) throw new Error("Env snapshot of the target deployment is missing");
         snap = JSON.parse(decrypt(target.envResolvedEnc)) as ResolvedSnapshot;
         log.info(`Restoring env snapshot from ${shortSha(target.commitSha ?? "")}`);
@@ -152,7 +155,7 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
       await node.fs.writeFile(loc.envFile, serializeDotenv(entries), 0o600);
       update(dep.id, {
         envResolvedEnc: encrypt(JSON.stringify(snap)),
-        envVersionId: dep.mode === "rollback" ? (target?.envVersionId ?? null) : latestVersionId(project.id),
+        envVersionId: dep.mode === "rollback" || dep.mode === "restore" ? (target?.envVersionId ?? null) : latestVersionId(project.id),
       });
       log.info(`Wrote ${entries.length} variable(s) to ${path.posix.join(project.rootDir, ".env")} (values hidden)`);
 

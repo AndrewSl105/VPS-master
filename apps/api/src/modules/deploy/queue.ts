@@ -11,7 +11,7 @@ import { logBus } from "./log";
 export interface EnqueueInput {
   projectId: string;
   trigger: DeploymentTrigger;
-  mode: "latest" | "redeploy" | "rollback";
+  mode: "latest" | "redeploy" | "rollback" | "restore";
   commitSha?: string | null;
   commitMessage?: string | null;
   commitAuthor?: string | null;
