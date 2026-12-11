@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🚢 panel
+<img src="apps/web/public/favicon.svg" width="96" height="96" alt="panel logo">
+
+# panel
 
 **Self-hosted deploy panel: GitHub → `docker compose` on your own servers, with domains, HTTPS and backups.**
 
