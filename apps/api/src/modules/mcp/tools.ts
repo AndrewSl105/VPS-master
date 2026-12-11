@@ -5,7 +5,13 @@ import { domainOptionsSchema, ENV_KEY_RE, looksSecret, S3_DOMAIN_PRESET, type Ap
 import { db } from "../../db/client";
 import { deployments, projects } from "../../db/schema";
 import { audit } from "../../lib/audit";
-import { COMPOSE_PROJECT_LABEL, containerLogTail, docker, invalidateContainerCache, listAllContainers, SYSTEM_LABEL } from "../../lib/docker";
+import { COMPOSE_PROJECT_LABEL, containerLogTail, dockerOf, invalidateContainerCache, listAllContainers, SYSTEM_LABEL } from "../../lib/docker";
+import { nodes, type ServerRow } from "../../nodes/registry";
+import { checkServer, rekeyServer, serverDto } from "../servers/service";
+import { restartDocker, updateAgent } from "../servers/agent-ops";
+import { createJoinToken, installCommand, panelPublicUrl } from "../agents/tokens";
+import { syncCaddy } from "../domains/caddy";
+import { serverWithIp } from "../domains/dns";
 import { planCleanup, runCleanup } from "../cleanup/service";
 import { readLogEvents, maskText } from "../deploy/log";
 import { deployQueue } from "../deploy/queue";
@@ -13,10 +19,10 @@ import { containerDto, domainServiceKeys, secretValuesFor } from "../docker/rout
 import { exposureWarnings } from "../docker/exposure";
 import { addDomain, checkHostname, composeServices, listDomains, removeDomain, syncProxy, updateDomain, type Actor } from "../domains/service";
 import { listVars, replaceVars, attachedGroupIds } from "../env/service";
-import { hostSampler } from "../host/sampler";
+import { hostSamplers } from "../host/sampler";
 import { openAlerts } from "../metrics/store";
 import { serverInfo } from "../overview/routes";
-import { currentLive, deploymentDto, getProject, latestDeployment, localImageRefs, projectDtos } from "../projects/service";
+import { currentLive, deploymentDto, getProject, imageRefsQuick, latestDeployment, projectDtos } from "../projects/service";
 
 export interface ToolContext {
   req: FastifyRequest;
@@ -44,8 +50,38 @@ function findProject(ref: string) {
   return byName ?? getProject(ref);
 }
 
-async function findContainer(ref: string) {
-  const list = await listAllContainers(true);
+const serverArg = z
+  .string()
+  .min(1)
+  .optional()
+  .describe("Server name or id (see list_servers). May be omitted when the panel has a single server.");
+
+/**
+ * The server a tool acts on: by name or id; without one, the only set-up server. With several servers
+ * and no argument, an error lists them (the model must pick).
+ */
+function resolveServer(ref?: string): ServerRow {
+  const ready = nodes.readyIds().map((id) => nodes.server(id));
+  if (ref) {
+    const all = nodes.ids().map((id) => nodes.server(id));
+    const found = all.find((s) => s.id === ref || s.name.toLowerCase() === ref.toLowerCase());
+    if (!found) throw new Error(`Server "${ref}" not found. Servers: ${all.map((s) => s.name).join(", ")}`);
+    return found;
+  }
+  if (ready.length === 1) return ready[0]!;
+  throw new Error(`This panel has ${ready.length} servers; pass "server" (one of: ${ready.map((s) => s.name).join(", ")})`);
+}
+
+const serverName = (id: string) => {
+  try {
+    return nodes.server(id).name;
+  } catch {
+    return id;
+  }
+};
+
+async function findContainer(ref: string, serverId: string) {
+  const list = await listAllContainers(serverId, true);
   const c = list.find((x) => x.Id === ref || x.Id.startsWith(ref) || (x.Names ?? []).some((n) => n.replace(/^\//, "") === ref));
   if (!c) throw new Error(`Container "${ref}" not found`);
   return c;
@@ -63,6 +99,25 @@ const toolActor =
   (ctx: ToolContext): Actor =>
   (action, meta, projectId) =>
     mcpAudit(ctx, action, projectId ? "project" : undefined, projectId, meta);
+
+/** Compact server view for models. */
+const serverView = (s: ReturnType<typeof serverDto>) => {
+  const pct = (u: number, t: number) => Math.round((u / (t || 1)) * 100);
+  return {
+    id: s.id,
+    name: s.name,
+    transport: s.transport,
+    status: s.status,
+    publicIpv4: s.publicIpv4,
+    publicIpv6: s.publicIpv6,
+    os: s.os,
+    now: s.kpi && { cpuPct: s.kpi.cpu.pct, ramPct: pct(s.kpi.mem.used, s.kpi.mem.total), diskPct: pct(s.kpi.disk.used, s.kpi.disk.total) },
+    projects: s.projectCount,
+    agentVersion: s.agentVersion,
+    agentUpdateAvailable: s.agentUpdate,
+    lastSeenAt: s.lastSeenAt,
+  };
+};
 
 /** Compact domain view for models. */
 const domainView = (d: DomainDto) => ({
@@ -109,9 +164,42 @@ export const TOOLS: Tool[] = [
         branch: p.branch,
         commit: p.shortSha,
         lastDeployAt: p.lastDeployAt,
+        server: serverName(p.serverId),
         autoDeploy: p.autoDeploy,
         repo: p.repoWebUrl ?? p.repoUrl,
       })),
+  }),
+  tool({
+    name: "list_servers",
+    title: "List servers",
+    description:
+      "Servers the panel deploys to: name, id, transport (local / ssh / agent), status (online / offline / onboarding / error / host_key_mismatch), public IPs, CPU/RAM/disk now, project count and last contact.",
+    scope: "read",
+    input: z.object({}),
+    annotations: { readOnlyHint: true },
+    run: async () => nodes.ids().map((id) => serverView(serverDto(nodes.server(id)))),
+  }),
+  tool({
+    name: "get_server",
+    title: "Get server",
+    description: "One server in detail: facts (OS, Docker, CPU, RAM), status with the reason, host key fingerprint, its projects and open alerts.",
+    scope: "read",
+    input: z.object({ server: z.string().min(1).describe("Server name or id") }),
+    annotations: { readOnlyHint: true },
+    run: async ({ server }) => {
+      const row = resolveServer(server);
+      const dto = serverDto(row);
+      return {
+        ...serverView(dto),
+        statusMessage: dto.statusMessage,
+        ssh: row.transport === "ssh" ? { user: row.username, port: row.port, sudo: row.useSudo, hostKey: row.hostKeyFingerprint } : null,
+        docker: row.dockerVersion,
+        arch: row.arch,
+        projects: db.select({ name: projects.name, slug: projects.slug }).from(projects).where(eq(projects.serverId, row.id)).all(),
+        alerts: openAlerts().filter((a) => a.serverId === row.id),
+        setup: dto.onboarding && { status: dto.onboarding.status, failedStep: dto.onboarding.failedStep, error: dto.onboarding.error },
+      };
+    },
   }),
   tool({
     name: "get_project",
@@ -123,12 +211,13 @@ export const TOOLS: Tool[] = [
     run: async ({ project }) => {
       const p = findProject(project);
       const [dto] = await projectDtos([p]);
-      const images = await localImageRefs().catch(() => null);
+      const images = await imageRefsQuick(p.serverId);
       const live = currentLive(p.id)?.id ?? null;
       const recent = db.select().from(deployments).where(eq(deployments.projectId, p.id)).orderBy(desc(deployments.queuedAt)).limit(5).all();
-      const containers = (await listAllContainers(true)).filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === p.slug);
+      const containers = (await listAllContainers(p.serverId, true)).filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === p.slug);
       return {
         ...dto,
+        server: serverName(p.serverId),
         deployKeyPublic: undefined,
         domains: listDomains(p.id).map((d) => ({ hostname: d.hostname, target: `${d.serviceName}:${d.containerPort}`, status: d.status })),
         exposureWarnings: exposureWarnings(containers, domainServiceKeys()).map((w) => ({
@@ -152,7 +241,7 @@ export const TOOLS: Tool[] = [
     run: async ({ project, limit }) => {
       const p = findProject(project);
       const live = currentLive(p.id)?.id ?? null;
-      const images = await localImageRefs().catch(() => null);
+      const images = await imageRefsQuick(p.serverId);
       return db
         .select()
         .from(deployments)
@@ -187,17 +276,16 @@ export const TOOLS: Tool[] = [
     title: "List containers",
     description: "Containers with state, health, image, ports, live CPU/RAM and restart count. Optionally only one project's.",
     scope: "read",
-    input: z.object({ project: projectArg.optional() }),
+    input: z.object({ project: projectArg.optional(), server: serverArg }),
     annotations: { readOnlyHint: true },
-    run: async ({ project }) => {
-      let list = await listAllContainers(true);
-      if (project) {
-        const p = findProject(project);
-        list = list.filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === p.slug);
-      }
+    run: async ({ project, server }) => {
+      const p = project ? findProject(project) : null;
+      const serverId = p?.serverId ?? resolveServer(server).id;
+      let list = await listAllContainers(serverId, true);
+      if (p) list = list.filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === p.slug);
       const map = bySlug();
       return list.map((c) => {
-        const d = containerDto(c, map);
+        const d = containerDto(serverId, c, map);
         return {
           id: d.id.slice(0, 12),
           name: d.name,
@@ -222,13 +310,14 @@ export const TOOLS: Tool[] = [
     title: "Get container logs",
     description: "Recent stdout/stderr of a container. Values of known secrets are masked.",
     scope: "read",
-    input: z.object({ container: containerArg, tail: z.number().int().min(1).max(2000).default(200) }),
+    input: z.object({ container: containerArg, tail: z.number().int().min(1).max(2000).default(200), server: serverArg }),
     annotations: { readOnlyHint: true },
-    run: async ({ container, tail }) => {
-      const c = await findContainer(container);
-      const info = await docker.getContainer(c.Id).inspect();
+    run: async ({ container, tail, server }) => {
+      const serverId = resolveServer(server).id;
+      const c = await findContainer(container, serverId);
+      const info = await dockerOf(serverId).getContainer(c.Id).inspect();
       const secrets = secretValuesFor(info);
-      const lines = await containerLogTail(c.Id, tail);
+      const lines = await containerLogTail(serverId, c.Id, tail);
       return { container: info.Name.replace(/^\//, ""), state: info.State.Status, logs: lines.map((l) => maskText(l, secrets)).join("\n") };
     },
   }),
@@ -237,18 +326,22 @@ export const TOOLS: Tool[] = [
     title: "Get server status",
     description: "Host info and current CPU, memory, disk, network, plus open alerts (disk > 85%, RAM > 90%).",
     scope: "read",
-    input: z.object({}),
+    input: z.object({ server: serverArg }),
     annotations: { readOnlyHint: true },
-    run: async () => {
-      const k = hostSampler.kpi();
+    run: async ({ server }) => {
+      const row = resolveServer(server);
+      const k = hostSamplers.kpi(row.id);
       const gb = (b: number) => Math.round((b / 1024 ** 3) * 10) / 10;
       return {
-        server: serverInfo(),
+        server:
+          row.transport === "local"
+            ? { name: row.name, ...(await serverInfo(row.id)) }
+            : { name: row.name, status: row.status, os: row.os, cpuCores: row.cpuCount, memTotalGB: row.memTotal ? gb(row.memTotal) : null, publicIpv4: row.publicIpv4 },
         cpu: k && { pct: k.cpu.pct, load: k.cpu.load },
         memory: k && { usedGB: gb(k.mem.used), totalGB: gb(k.mem.total), pct: Math.round((k.mem.used / k.mem.total) * 100) },
         disk: k && { usedGB: gb(k.disk.used), totalGB: gb(k.disk.total), pct: Math.round((k.disk.used / k.disk.total) * 100) },
         network: k && { rxKBps: Math.round(k.net.rxBps / 1024), txKBps: Math.round(k.net.txBps / 1024) },
-        alerts: openAlerts(),
+        alerts: openAlerts().filter((a) => !a.serverId || a.serverId === row.id),
       };
     },
   }),
@@ -273,10 +366,10 @@ export const TOOLS: Tool[] = [
     title: "Preview cleanup",
     description: "What the cleanup policy would remove right now (images, rollback snapshots, stopped containers, build cache) and the space freed. Removes nothing.",
     scope: "read",
-    input: z.object({}),
+    input: z.object({ server: serverArg }),
     annotations: { readOnlyHint: true },
-    run: async () => {
-      const plan = await planCleanup();
+    run: async ({ server }) => {
+      const plan = await planCleanup(resolveServer(server).id);
       return { items: plan.items.map((i) => ({ kind: i.kind, item: i.label, reason: i.reason, mb: Math.round(i.bytes / 1048576) })), totalMB: Math.round(plan.totalBytes / 1048576) };
     },
   }),
@@ -314,7 +407,16 @@ export const TOOLS: Tool[] = [
     annotations: { readOnlyHint: true },
     run: async ({ hostname }, ctx) => {
       const r = await checkHostname(hostname, ctx.req.log);
-      return { ready: r.dns.ok, message: r.dns.message, createRecords: r.dns.required, resolvesTo: { A: r.dns.a, AAAA: r.dns.aaaa }, domain: r.domain && domainView(r.domain), activatedNow: r.activated };
+      return {
+        ready: r.dns.ok,
+        message: r.dns.message,
+        createRecords: r.dns.required,
+        resolvesTo: { A: r.dns.a, AAAA: r.dns.aaaa },
+        // Added domains are checked against their project's server; for others, which panel server the records point to.
+        pointsToServer: serverWithIp([...r.dns.a, ...r.dns.aaaa]),
+        domain: r.domain && domainView(r.domain),
+        activatedNow: r.activated,
+      };
     },
   }),
 
@@ -387,6 +489,7 @@ export const TOOLS: Tool[] = [
     annotations: { destructiveHint: true },
     run: async ({ project, action }, ctx) => {
       const p = findProject(project);
+      const docker = dockerOf(p.serverId);
       const list = await docker.listContainers({ all: true, filters: { label: [`${COMPOSE_PROJECT_LABEL}=${p.slug}`] } });
       const results = await Promise.allSettled(
         list.map((c) => {
@@ -396,7 +499,7 @@ export const TOOLS: Tool[] = [
           return ctr.restart({ t: 10 });
         }),
       );
-      invalidateContainerCache();
+      invalidateContainerCache(p.serverId);
       const failed = results.filter((r) => r.status === "rejected").length;
       mcpAudit(ctx, `project.${action}`, "project", p.id, { containers: list.length, failed });
       return { containers: list.length, failed };
@@ -407,12 +510,13 @@ export const TOOLS: Tool[] = [
     title: "Start / stop / restart container",
     description: "Start, stop or restart one container. The panel's own containers can only be restarted.",
     scope: "deploy",
-    input: z.object({ container: containerArg, action: z.enum(["start", "stop", "restart"]) }),
+    input: z.object({ container: containerArg, action: z.enum(["start", "stop", "restart"]), server: serverArg }),
     annotations: { destructiveHint: true },
-    run: async ({ container, action }, ctx) => {
-      const c = await findContainer(container);
+    run: async ({ container, action, server }, ctx) => {
+      const serverId = resolveServer(server).id;
+      const c = await findContainer(container, serverId);
       if (c.Labels?.[SYSTEM_LABEL] === "system" && action !== "restart") throw new Error("The panel's own containers can only be restarted");
-      const ctr = docker.getContainer(c.Id);
+      const ctr = dockerOf(serverId).getContainer(c.Id);
       try {
         if (action === "start") await ctr.start();
         else if (action === "stop") await ctr.stop({ t: 10 });
@@ -420,7 +524,7 @@ export const TOOLS: Tool[] = [
       } catch (err) {
         if ((err as { statusCode?: number }).statusCode !== 304) throw err;
       }
-      invalidateContainerCache();
+      invalidateContainerCache(serverId);
       const name = (c.Names?.[0] ?? c.Id).replace(/^\//, "");
       mcpAudit(ctx, `container.${action}`, "container", c.Id.slice(0, 12), { name });
       return { container: name, action, ok: true };
@@ -530,12 +634,65 @@ export const TOOLS: Tool[] = [
     title: "Run cleanup",
     description: "Run the saved cleanup policy now (never removes volumes or the panel's own containers/images). Call cleanup_dry_run first to see what it removes.",
     scope: "admin",
-    input: z.object({}),
+    input: z.object({ server: serverArg }),
     annotations: { destructiveHint: true },
-    run: async (_args, ctx) => {
-      const r = await runCleanup("manual");
-      mcpAudit(ctx, "cleanup.run", undefined, undefined, { removed: r?.removed.length ?? 0, bytes: r?.bytesReclaimed ?? 0 });
+    run: async ({ server }, ctx) => {
+      const row = resolveServer(server);
+      const r = await runCleanup(row.id, "manual");
+      mcpAudit(ctx, "cleanup.run", "server", row.id, { removed: r?.removed.length ?? 0, bytes: r?.bytesReclaimed ?? 0 });
       return { removed: r?.removed ?? [], freedMB: Math.round((r?.bytesReclaimed ?? 0) / 1048576), errors: r?.errors ?? [] };
+    },
+  }),
+  tool({
+    name: "server_action",
+    title: "Server action",
+    description:
+      "check: test the connection and Docker now (updates the status). sync_proxy: push the server's Caddy config again. rekey: install a new panel SSH key, test it, then remove the old one. restart_docker: restart the Docker daemon on the server. update_agent: update the agent to the panel's version. Servers are added in the panel UI or with create_server_join_token (passwords are never sent through MCP).",
+    scope: "admin",
+    input: z.object({
+      server: z.string().min(1).describe("Server name or id"),
+      action: z.enum(["check", "sync_proxy", "rekey", "restart_docker", "update_agent"]),
+    }),
+    annotations: { idempotentHint: true },
+    run: async ({ server, action }, ctx) => {
+      const row = resolveServer(server);
+      const actor = (a: string, id: string, meta?: Record<string, unknown>) => mcpAudit(ctx, a, "server", id, meta);
+      if (action === "check") {
+        const r = await checkServer(row.id);
+        mcpAudit(ctx, "server.check", "server", row.id, { ok: r.ok });
+        return { ok: r.ok, latencyMs: r.latencyMs, error: r.error ?? null, status: r.server.status };
+      }
+      if (action === "sync_proxy") {
+        const error = await syncCaddy(row.id, ctx.req.log, true);
+        mcpAudit(ctx, "proxy.sync", "server", row.id, { ok: !error });
+        return { ok: !error, error };
+      }
+      if (action === "restart_docker") {
+        const d = await restartDocker(row.id);
+        mcpAudit(ctx, "server.docker_restart", "server", row.id, { ok: d.ok });
+        return d;
+      }
+      if (action === "update_agent") {
+        const r = await updateAgent(row.id);
+        mcpAudit(ctx, "server.agent_update", "server", row.id, r);
+        return { ok: true, ...r };
+      }
+      const dto = await rekeyServer(row.id, actor);
+      return { ok: true, status: dto.status };
+    },
+  }),
+  tool({
+    name: "create_server_join_token",
+    title: "Create server join command",
+    description:
+      "One-time command (valid 1 hour) that adds a server through the agent: the user runs it as root on the new server; it installs Docker, the node stack and the agent, which connects out to the panel (works behind NAT). The server then appears in list_servers.",
+    scope: "admin",
+    input: z.object({}),
+    annotations: {},
+    run: async (_a, ctx) => {
+      const t = createJoinToken();
+      mcpAudit(ctx, "server.join_token.create", "join_token", t.id);
+      return { command: installCommand(panelPublicUrl(), t.token), expiresAt: t.expiresAt.toISOString() };
     },
   }),
 ];

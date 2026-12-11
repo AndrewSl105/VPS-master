@@ -1,32 +1,37 @@
-import Docker from "dockerode";
-
-export const docker = new Docker({ socketPath: process.env.DOCKER_SOCKET ?? "/var/run/docker.sock" });
+import type Docker from "dockerode";
+import { nodes } from "../nodes/registry";
 
 export const COMPOSE_PROJECT_LABEL = "com.docker.compose.project";
 export const COMPOSE_SERVICE_LABEL = "com.docker.compose.service";
 export const SYSTEM_LABEL = "panel.managed";
 
-let cache: { at: number; data: Docker.ContainerInfo[] } | null = null;
+/** dockerode client of a node (shorthand for nodes.docker). */
+export const dockerOf = (serverId: string): Docker => nodes.docker(serverId);
 
-/** All containers (running or not), cached for 2s to keep list endpoints cheap. */
-export async function listAllContainers(fresh = false): Promise<Docker.ContainerInfo[]> {
-  if (!fresh && cache && Date.now() - cache.at < 2000) return cache.data;
-  const data = await docker.listContainers({ all: true });
-  cache = { at: Date.now(), data };
+const cache = new Map<string, { at: number; data: Docker.ContainerInfo[] }>();
+
+/** All containers on a node (running or not), cached per node for 2s to keep list endpoints cheap. */
+export async function listAllContainers(serverId: string, fresh = false): Promise<Docker.ContainerInfo[]> {
+  const hit = cache.get(serverId);
+  if (!fresh && hit && Date.now() - hit.at < 2000) return hit.data;
+  const data = await dockerOf(serverId).listContainers({ all: true });
+  cache.set(serverId, { at: Date.now(), data });
   return data;
 }
 
-export function invalidateContainerCache() {
-  cache = null;
+/** Drop the container list cache of one node (or of all nodes). */
+export function invalidateContainerCache(serverId?: string) {
+  if (serverId === undefined) cache.clear();
+  else cache.delete(serverId);
 }
 
 export function containersOfProject(all: Docker.ContainerInfo[], slug: string) {
   return all.filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === slug);
 }
 
-export async function imageExists(ref: string): Promise<boolean> {
+export async function imageExists(serverId: string, ref: string): Promise<boolean> {
   try {
-    await docker.getImage(ref).inspect();
+    await dockerOf(serverId).getImage(ref).inspect();
     return true;
   } catch {
     return false;
@@ -50,16 +55,16 @@ export function demuxDockerLogs(buf: Buffer): { stream: "out" | "err"; text: str
   return out;
 }
 
-export async function containerLogTail(id: string, tail = 30): Promise<string[]> {
-  const c = docker.getContainer(id);
+export async function containerLogTail(serverId: string, id: string, tail = 30): Promise<string[]> {
+  const c = dockerOf(serverId).getContainer(id);
   const info = await c.inspect();
   const raw = (await c.logs({ stdout: true, stderr: true, tail, follow: false })) as unknown as Buffer;
   const chunks = info.Config.Tty ? [{ stream: "out" as const, text: raw.toString("utf8") }] : demuxDockerLogs(raw);
   return chunks.flatMap((c) => c.text.split("\n")).filter((l) => l.trim());
 }
 
-export function isDockerAvailable(): Promise<boolean> {
-  return docker
+export function isDockerAvailable(serverId: string): Promise<boolean> {
+  return dockerOf(serverId)
     .ping()
     .then(() => true)
     .catch(() => false);

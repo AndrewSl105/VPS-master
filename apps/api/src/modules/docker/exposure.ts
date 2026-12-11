@@ -1,9 +1,7 @@
-import fs from "node:fs";
-import path from "node:path";
 import type Docker from "dockerode";
 import type { ExposureReport, ExposureWarning, PortDto } from "@panel/shared";
-import { config } from "../../config";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, SYSTEM_LABEL } from "../../lib/docker";
+import { nodes } from "../../nodes/registry";
 
 /** public = reachable on every interface (0.0.0.0 / ::); local = loopback; internal = not published. */
 export function portExposure(ip: string | null | undefined, publicPort: number | null | undefined): PortDto["exposure"] {
@@ -74,20 +72,14 @@ export function exposureWarnings(containers: Docker.ContainerInfo[], domainServi
   return out.sort((a, b) => rank[a.severity] - rank[b.severity] || a.publicPort - b.publicPort);
 }
 
-function readHost(rel: string): string | null {
-  try {
-    return fs.readFileSync(path.join(config.HOST_ROOT, rel), "utf8");
-  } catch {
-    return null;
-  }
-}
-
-/** ufw state from the host's config files (read-only mount). */
-export function ufwStatus(): ExposureReport["ufw"] {
-  const conf = readHost("etc/ufw/ufw.conf");
+/** ufw state from a server's config files (read through its transport). */
+export async function ufwStatus(serverId: string): Promise<ExposureReport["ufw"]> {
+  const node = nodes.get(serverId);
+  const readHost = (p: string) => node.readHostFile(p).catch(() => null);
+  const conf = await readHost("/etc/ufw/ufw.conf");
   if (conf === null) return { available: false, enabled: null, rules: null, note: "ufw is not installed." };
   const enabled = /^\s*ENABLED\s*=\s*yes/im.test(conf);
-  const rules = (readHost("etc/ufw/user.rules") ?? "").split("\n").filter((l) => l.startsWith("### tuple")).length;
+  const rules = ((await readHost("/etc/ufw/user.rules")) ?? "").split("\n").filter((l) => l.startsWith("### tuple")).length;
   return {
     available: true,
     enabled,

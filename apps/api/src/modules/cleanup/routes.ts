@@ -4,6 +4,7 @@ import { cleanupPolicySchema, cronMatches, parseCron, projectCleanupSchema } fro
 import { db } from "../../db/client";
 import { deployments } from "../../db/schema";
 import { audit } from "../../lib/audit";
+import { LOCAL_SERVER_ID, nodes } from "../../nodes/registry";
 import { deployQueue } from "../deploy/queue";
 import { getProject } from "../projects/service";
 import { generalSettings } from "../settings/routes";
@@ -18,6 +19,9 @@ import {
   saveGlobalPolicy,
   saveProjectKeep,
 } from "./service";
+
+/** `?server=` (default: the local node), validated. */
+const serverOf = (q: unknown) => nodes.server((q as { server?: string } | undefined)?.server || LOCAL_SERVER_ID).id;
 
 export async function cleanupRoutes(app: FastifyInstance) {
   app.get("/cleanup/policy", async () => policyDto());
@@ -45,16 +49,19 @@ export async function cleanupRoutes(app: FastifyInstance) {
   /** Dry run: exactly what a run would remove now (optionally with an unsaved policy). */
   app.post("/cleanup/dry-run", async (req) => {
     const body = req.body && Object.keys(req.body as object).length ? cleanupPolicySchema.parse(req.body) : undefined;
-    return planCleanup({ policy: body });
+    return planCleanup(serverOf(req.query), { policy: body });
   });
 
   app.post("/cleanup/run", async (req) => {
-    const run = await runCleanup("manual");
-    audit(req, { action: "cleanup.run", meta: { removed: run?.removed.length ?? 0, bytes: run?.bytesReclaimed ?? 0, errors: run?.errors.length ?? 0 } });
+    const serverId = serverOf(req.query);
+    const run = await runCleanup(serverId, "manual");
+    audit(req, { action: "cleanup.run", targetType: "server", targetId: serverId, meta: { removed: run?.removed.length ?? 0, bytes: run?.bytesReclaimed ?? 0, errors: run?.errors.length ?? 0 } });
     return run;
   });
 
-  app.get("/cleanup/history", async () => cleanupHistory());
+  app.get<{ Querystring: { server?: string } }>("/cleanup/history", async (req) =>
+    cleanupHistory(50, req.query.server ? serverOf(req.query) : undefined),
+  );
 }
 
 /** Minute ticker for the cron schedule + post-deploy snapshot pruning. */
@@ -78,11 +85,14 @@ export function startCleanupScheduler(log: FastifyBaseLogger) {
     const busy = db.select({ id: deployments.id }).from(deployments).where(eq(deployments.status, "building")).get();
     if (pending && !busy && !isCleanupRunning()) {
       pending = false;
-      try {
-        const run = await runCleanup("schedule");
-        log.info({ removed: run?.removed.length, bytes: run?.bytesReclaimed }, "scheduled cleanup finished");
-      } catch (err) {
-        log.error({ err }, "scheduled cleanup failed");
+      // One server after another, never in parallel.
+      for (const serverId of nodes.readyIds()) {
+        try {
+          const run = await runCleanup(serverId, "schedule");
+          log.info({ serverId, removed: run?.removed.length, bytes: run?.bytesReclaimed }, "scheduled cleanup finished");
+        } catch (err) {
+          log.error({ err, serverId }, "scheduled cleanup failed");
+        }
       }
     }
   };
@@ -93,7 +103,7 @@ export function startCleanupScheduler(log: FastifyBaseLogger) {
     if (latest?.status !== "live") return;
     setTimeout(() => {
       if (isCleanupRunning()) return;
-      runCleanup("post_deploy", { onlyProjectId: projectId, snapshotsOnly: true }).catch((err) => log.warn({ err }, "post-deploy snapshot cleanup failed"));
+      runCleanup(nodes.serverIdOf(projectId), "post_deploy", { onlyProjectId: projectId, snapshotsOnly: true }).catch((err) => log.warn({ err }, "post-deploy snapshot cleanup failed"));
     }, 2000);
   });
 }

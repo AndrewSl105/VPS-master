@@ -44,6 +44,7 @@ import {
   type TestConnectionResult,
   type UpdateProjectInput,
 } from "@panel/shared";
+import { serverApi, useServerId } from "./server-scope";
 import { api, ApiError, setCsrfToken } from "./client";
 
 export const meKey = ["auth", "me"] as const;
@@ -159,7 +160,7 @@ export function useUpdateProject(id: string) {
 
 export function useDeleteProject(id: string) {
   const inv = useInvalidateProjects();
-  return useMutation<unknown, ApiError, { confirmName: string; removeVolumes: boolean; removeImages: boolean }>({
+  return useMutation<{ ok: boolean; warnings?: string[] }, ApiError, { confirmName: string; removeVolumes: boolean; removeImages: boolean }>({
     mutationFn: (body) => api(`/projects/${id}`, { method: "DELETE", body }),
     onSuccess: inv,
   });
@@ -338,9 +339,10 @@ export function useEnvGroupMutations() {
 // ───────────── Docker ─────────────
 
 export function useContainers(project?: string) {
+  const sid = useServerId();
   return useQuery({
-    queryKey: ["containers", project ?? "all"],
-    queryFn: () => api<ContainerDto[]>(`/containers${project ? `?project=${encodeURIComponent(project)}` : ""}`),
+    queryKey: ["containers", sid, project ?? "all"],
+    queryFn: () => api<ContainerDto[]>(`${serverApi(sid)}/containers${project ? `?project=${encodeURIComponent(project)}` : ""}`),
     refetchInterval: 10_000,
   });
 }
@@ -356,9 +358,10 @@ function useDockerInvalidate() {
 
 export function useContainerAction() {
   const inv = useDockerInvalidate();
+  const sid = useServerId();
   return useMutation<unknown, ApiError, { ids: string[]; action: ContainerAction }>({
     mutationFn: async ({ ids, action }) => {
-      const results = await Promise.allSettled(ids.map((id) => api(`/containers/${id}/${action}`, { method: "POST" })));
+      const results = await Promise.allSettled(ids.map((id) => api(`${serverApi(sid)}/containers/${id}/${action}`, { method: "POST" })));
       const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
       if (failed.length) throw failed[0]!.reason as ApiError;
     },
@@ -367,47 +370,54 @@ export function useContainerAction() {
 }
 
 export function useImages() {
-  return useQuery({ queryKey: ["images"], queryFn: () => api<ImagesResponse>("/images") });
+  const sid = useServerId();
+  return useQuery({ queryKey: ["images", sid], queryFn: () => api<ImagesResponse>(`${serverApi(sid)}/images`) });
 }
 
 export function useImageMutations() {
   const inv = useDockerInvalidate();
+  const sid = useServerId();
   return {
     remove: useMutation<unknown, ApiError, { id: string; force?: boolean }>({
-      mutationFn: ({ id, force }) => api(`/images/${encodeURIComponent(id)}${force ? "?force=true" : ""}`, { method: "DELETE" }),
+      mutationFn: ({ id, force }) => api(`${serverApi(sid)}/images/${encodeURIComponent(id)}${force ? "?force=true" : ""}`, { method: "DELETE" }),
       onSuccess: inv,
     }),
     pull: useMutation<unknown, ApiError, string>({
-      mutationFn: (ref) => api("/images/pull", { method: "POST", body: { ref } }),
+      mutationFn: (ref) => api(`${serverApi(sid)}/images/pull`, { method: "POST", body: { ref } }),
       onSuccess: inv,
     }),
   };
 }
 
 export function useVolumes() {
-  return useQuery({ queryKey: ["volumes"], queryFn: () => api<VolumeDto[]>("/volumes") });
+  const sid = useServerId();
+  return useQuery({ queryKey: ["volumes", sid], queryFn: () => api<VolumeDto[]>(`${serverApi(sid)}/volumes`) });
 }
 
 export function useNetworks() {
-  return useQuery({ queryKey: ["networks"], queryFn: () => api<NetworkDto[]>("/networks") });
+  const sid = useServerId();
+  return useQuery({ queryKey: ["networks", sid], queryFn: () => api<NetworkDto[]>(`${serverApi(sid)}/networks`) });
 }
 
 export function useDiskUsage() {
-  return useQuery({ queryKey: ["disk"], queryFn: () => api<DiskUsageDto>("/system/df") });
+  const sid = useServerId();
+  return useQuery({ queryKey: ["disk", sid], queryFn: () => api<DiskUsageDto>(`${serverApi(sid)}/system/df`) });
 }
 
 export function useDockerDelete() {
   const inv = useDockerInvalidate();
+  const sid = useServerId();
   return useMutation<unknown, ApiError, { kind: "volumes" | "networks"; id: string }>({
-    mutationFn: ({ kind, id }) => api(`/${kind}/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    mutationFn: ({ kind, id }) => api(`${serverApi(sid)}/${kind}/${encodeURIComponent(id)}`, { method: "DELETE" }),
     onSuccess: inv,
   });
 }
 
 export function usePrune() {
   const inv = useDockerInvalidate();
+  const sid = useServerId();
   return useMutation<{ removed: number; reclaimed: number }, ApiError, PruneCategory>({
-    mutationFn: (category) => api("/system/prune", { method: "POST", body: { category } }),
+    mutationFn: (category) => api(`${serverApi(sid)}/system/prune`, { method: "POST", body: { category } }),
     onSuccess: inv,
   });
 }
@@ -426,10 +436,13 @@ export function useSaveGeneralSettings() {
 
 // ───────────── Metrics ─────────────
 
+const serverQuery = (sid: string) => (sid === "local" ? "" : `server=${encodeURIComponent(sid)}`);
+
 export function useHostMetrics(range: MetricsRange) {
+  const sid = useServerId();
   return useQuery({
-    queryKey: ["metrics-host", range],
-    queryFn: () => api<HostSeries>(`/metrics/host?range=${range}`),
+    queryKey: ["metrics-host", sid, range],
+    queryFn: () => api<HostSeries>(`/metrics/host?range=${range}&${serverQuery(sid)}`),
     refetchInterval: range === "1h" ? false : 60_000,
   });
 }
@@ -443,7 +456,12 @@ export function useProjectMetrics(projectId: string, range: MetricsRange) {
 }
 
 export function useTopConsumers() {
-  return useQuery({ queryKey: ["metrics-top"], queryFn: () => api<{ cpu: TopConsumer[]; mem: TopConsumer[] }>("/metrics/top"), refetchInterval: 10_000 });
+  const sid = useServerId();
+  return useQuery({
+    queryKey: ["metrics-top", sid],
+    queryFn: () => api<{ cpu: TopConsumer[]; mem: TopConsumer[] }>(`/metrics/top?${serverQuery(sid)}`),
+    refetchInterval: 10_000,
+  });
 }
 
 // ───────────── Cleanup ─────────────
@@ -461,15 +479,17 @@ export function useSaveCleanupPolicy() {
 }
 
 export function useCleanupDryRun() {
+  const sid = useServerId();
   return useMutation<CleanupPlan, ApiError, CleanupPolicyInput | undefined>({
-    mutationFn: (policy) => api<CleanupPlan>("/cleanup/dry-run", { method: "POST", body: policy ?? {} }),
+    mutationFn: (policy) => api<CleanupPlan>(`/cleanup/dry-run?${serverQuery(sid)}`, { method: "POST", body: policy ?? {} }),
   });
 }
 
 export function useCleanupRun() {
   const qc = useQueryClient();
+  const sid = useServerId();
   return useMutation<CleanupRunDto, ApiError, void>({
-    mutationFn: () => api<CleanupRunDto>("/cleanup/run", { method: "POST" }),
+    mutationFn: () => api<CleanupRunDto>(`/cleanup/run?${serverQuery(sid)}`, { method: "POST" }),
     onSuccess: () => {
       for (const k of ["cleanup-history", "images", "disk", "containers"]) void qc.invalidateQueries({ queryKey: [k] });
     },
@@ -477,7 +497,8 @@ export function useCleanupRun() {
 }
 
 export function useCleanupHistory() {
-  return useQuery({ queryKey: ["cleanup-history"], queryFn: () => api<CleanupRunDto[]>("/cleanup/history") });
+  const sid = useServerId();
+  return useQuery({ queryKey: ["cleanup-history", sid], queryFn: () => api<CleanupRunDto[]>(`/cleanup/history?server=${encodeURIComponent(sid)}`) });
 }
 
 export function useProjectCleanup(projectId: string) {
@@ -547,9 +568,10 @@ export function useDomainMutations(projectId: string) {
 }
 
 export function useExposure(project?: string) {
+  const sid = useServerId();
   return useQuery({
-    queryKey: ["exposure", project ?? "all"],
-    queryFn: () => api<ExposureReport>(`/security/exposure${project ? `?project=${encodeURIComponent(project)}` : ""}`),
+    queryKey: ["exposure", sid, project ?? "all"],
+    queryFn: () => api<ExposureReport>(`${serverApi(sid)}/security/exposure${project ? `?project=${encodeURIComponent(project)}` : ""}`),
     refetchInterval: 60_000,
   });
 }

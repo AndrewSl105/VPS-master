@@ -17,7 +17,7 @@ import {
   COMPOSE_SERVICE_LABEL,
   containersOfProject,
   demuxDockerLogs,
-  docker,
+  dockerOf,
   listAllContainers,
 } from "../../lib/docker";
 import { maskText } from "../deploy/log";
@@ -58,9 +58,16 @@ export async function projectLogsWsRoutes(app: FastifyInstance) {
       const tailN = Number(req.query.tail);
       const tail = TAILS.has(tailN) ? tailN : 500;
       const slug = req.params.slug;
-      const project = db.select({ slug: projects.slug }).from(projects).where(eq(projects.slug, slug)).get();
+      const project = db.select({ slug: projects.slug, serverId: projects.serverId }).from(projects).where(eq(projects.slug, slug)).get();
       if (!project) {
         socket.close(4404, "project not found");
+        return;
+      }
+      let docker: Docker;
+      try {
+        docker = dockerOf(project.serverId);
+      } catch {
+        socket.close(4503, "server unavailable");
         return;
       }
 
@@ -253,7 +260,7 @@ export async function projectLogsWsRoutes(app: FastifyInstance) {
       });
 
       try {
-        const all = await listAllContainers(true);
+        const all = await listAllContainers(project.serverId, true);
         const list = containersOfProject(all, slug);
         // Subscribe to events first so a container started meanwhile is not missed.
         try {

@@ -1,3 +1,4 @@
+import { useCurrentServer } from "../../lib/current-server";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
@@ -21,7 +22,8 @@ let nextId = 1;
 
 function windowUrl(t: TerminalTarget, label: string) {
   const q = t.kind === "host" ? "target=host" : `container=${encodeURIComponent(t.containerId)}`;
-  return `/terminal/window?${q}&name=${encodeURIComponent(label)}`;
+  const server = t.serverId && t.serverId !== "local" ? `&server=${encodeURIComponent(t.serverId)}` : "";
+  return `/terminal/window?${q}${server}&name=${encodeURIComponent(label)}`;
 }
 
 export function openTerminalWindow(t: TerminalTarget, label: string) {
@@ -65,12 +67,15 @@ export function TerminalPage() {
   const hostEnabled = !!settings.data?.hostTerminalEnabled;
   const ctrEnabled = !!settings.data?.terminalEnabled;
 
+  // Sessions open on the server picked in the sidebar; each tab remembers its server.
+  const cur = useCurrentServer();
+  const many = cur.servers.length > 1;
   const add = (target: TerminalTarget, label: string) => {
     const s: Session = { id: nextId++, label, target, status: "connecting" };
     setSessions((xs) => [...xs, s]);
     setActiveId(s.id);
   };
-  const openHost = () => gate.request(() => add({ kind: "host" }, "server"));
+  const openHost = () => gate.request(() => add({ kind: "host", serverId: cur.id }, many ? (cur.server?.name ?? "server") : "server"));
   const close = (id: number) =>
     setSessions((xs) => {
       const rest = xs.filter((s) => s.id !== id);
@@ -86,7 +91,7 @@ export function TerminalPage() {
     if (cid) {
       const c = (containers.data ?? []).find((x) => x.id === cid || x.name === cid);
       if (!c) return;
-      add({ kind: "container", containerId: c.id }, c.service ? `${c.composeProject}/${c.service}` : c.name);
+      add({ kind: "container", containerId: c.id, serverId: cur.id }, c.service ? `${c.composeProject}/${c.service}` : c.name);
     } else openHost();
     setParams({}, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -116,7 +121,7 @@ export function TerminalPage() {
               <DropdownMenu.Item
                 key={c.id}
                 className={menuItemClass}
-                onSelect={() => add({ kind: "container", containerId: c.id }, c.service ? `${c.composeProject}/${c.service}` : c.name)}
+                onSelect={() => add({ kind: "container", containerId: c.id, serverId: cur.id }, c.service ? `${c.composeProject}/${c.service}` : c.name)}
               >
                 <Icon name="box" size={14} />
                 <span className="truncate font-mono text-[13px]">{c.name}</span>
@@ -227,7 +232,12 @@ export function TerminalWindow() {
   const [params] = useSearchParams();
   const container = params.get("container");
   const name = params.get("name") ?? (container ? "container" : "server");
-  const target: TerminalTarget | null = container ? { kind: "container", containerId: container } : params.get("target") === "host" ? { kind: "host" } : null;
+  const serverId = params.get("server") ?? undefined;
+  const target: TerminalTarget | null = container
+    ? { kind: "container", containerId: container, serverId }
+    : params.get("target") === "host"
+      ? { kind: "host", serverId }
+      : null;
   const sudo = useSudo();
   const [confirmed, setConfirmed] = useState(false);
 

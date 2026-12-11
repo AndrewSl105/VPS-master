@@ -5,3 +5,8 @@ export * from "./schemas/auth";
 export * from "./schemas/project";
 export * from "./types";
 export * from "./logs";
+export * from "./host-stats";
+export * from "./schemas/server";
+export * from "./agent-protocol.gen";
+export * from "./agent-frames";
+export * from "./schemas/backup";

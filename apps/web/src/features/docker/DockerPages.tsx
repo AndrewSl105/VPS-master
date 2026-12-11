@@ -1,3 +1,4 @@
+import { useEmbeddedInServer } from "../../api/server-scope";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { ContainerDto, DiskUsageCategory, ImageDto, PruneCategory } from "@panel/shared";
@@ -28,7 +29,11 @@ import { useProjectContext } from "../projects/ProjectLayout";
 import { usePrune } from "../../api/hooks";
 import { ContainerTable } from "./ContainerTable";
 
-const H1 = ({ children }: { children: ReactNode }) => <h1 className="text-[40px] leading-tight font-semibold tracking-[-0.02em]">{children}</h1>;
+function H1({ children }: { children: ReactNode }) {
+  // Inside a server's tabs the server name is the page title.
+  if (useEmbeddedInServer()) return <h2 className="text-[22px] font-semibold">{children}</h2>;
+  return <h1 className="text-[40px] leading-tight font-semibold tracking-[-0.02em]">{children}</h1>;
+}
 
 const selectClass = "h-9 border-[1.5px] border-line-soft bg-bg px-2 text-sm focus:border-accent focus:outline-none";
 

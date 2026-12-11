@@ -3,8 +3,9 @@ import type Docker from "dockerode";
 import { repoWebUrl, type DeploymentDto, type ProjectDto, type ProjectHealth, type ServiceState } from "@panel/shared";
 import { db } from "../../db/client";
 import { deployments, projects } from "../../db/schema";
-import { COMPOSE_SERVICE_LABEL, containersOfProject, docker, listAllContainers } from "../../lib/docker";
+import { COMPOSE_SERVICE_LABEL, containersOfProject, dockerOf, listAllContainers } from "../../lib/docker";
 import { HttpError } from "../../lib/errors";
+import { LOCAL_SERVER_ID, nodes } from "../../nodes/registry";
 import { containerStats } from "../docker/stats";
 
 export type ProjectRow = typeof projects.$inferSelect;
@@ -38,9 +39,35 @@ export function latestDeployment(projectId: string): DeploymentRow | undefined {
     .get();
 }
 
-/** Image refs (repo:tag) present locally; used to decide whether a rollback is possible. */
-export async function localImageRefs(): Promise<Set<string>> {
-  const images = await docker.listImages();
+/** Remote calls for list views must not hang on a server that drops packets (SSH would wait ~20 s). */
+const REMOTE_LIST_TIMEOUT_MS = 4000;
+
+function within<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("timed out")), ms);
+    p.then(
+      (v) => (clearTimeout(t), resolve(v)),
+      (e) => (clearTimeout(t), reject(e)),
+    );
+  });
+}
+
+/**
+ * Run a Docker read for a list view. Local: as is (errors propagate, as before 0.11). Remote: null right
+ * away when the server isn't online, and null after a short timeout when it's slow.
+ */
+export async function quickRemote<T>(serverId: string, fn: () => Promise<T>): Promise<T | null> {
+  if (serverId === LOCAL_SERVER_ID) return fn();
+  if (nodes.status(serverId) !== "online") return null;
+  return within(fn(), REMOTE_LIST_TIMEOUT_MS).catch(() => null);
+}
+
+/** Image refs for rollback availability; null when unknown (never throws, never hangs on a remote server). */
+export const imageRefsQuick = (serverId: string) => quickRemote(serverId, () => localImageRefs(serverId)).catch(() => null);
+
+/** Image refs (repo:tag) present on a server; used to decide whether a rollback is possible. */
+export async function localImageRefs(serverId: string): Promise<Set<string>> {
+  const images = await dockerOf(serverId).listImages();
   return new Set(images.flatMap((i) => i.RepoTags ?? []));
 }
 
@@ -103,25 +130,43 @@ export function computeHealth(latest: DeploymentRow | undefined, containers: Doc
 }
 
 export async function projectDtos(rows: ProjectRow[]): Promise<ProjectDto[]> {
-  const [all, images] = await Promise.all([listAllContainers(), localImageRefs().catch(() => null)]);
+  // Containers and images of every server that hosts one of these projects (one Docker call each).
+  const serverIds = [...new Set(rows.map((p) => p.serverId))];
+  const perServer = new Map(
+    await Promise.all(
+      serverIds.map(
+        async (id) =>
+          [
+            id,
+            await Promise.all([
+              // Local Docker down = a real error (as before). A remote server offline or slow = status "unknown".
+              quickRemote(id, () => listAllContainers(id)),
+              imageRefsQuick(id),
+            ]),
+          ] as const,
+      ),
+    ),
+  );
   return rows.map((p) => {
+    const [all, images] = perServer.get(p.serverId)!;
     const latest = latestDeployment(p.id);
     const live = currentLive(p.id);
-    const containers = containersOfProject(all, p.slug);
-    const h = computeHealth(latest, containers);
+    const containers = all ? containersOfProject(all, p.slug) : [];
+    const h = all ? computeHealth(latest, containers) : { health: "unknown" as const, running: 0, total: 0 };
     const shown = live ?? latest;
     return {
       id: p.id,
       name: p.name,
       slug: p.slug,
+      serverId: p.serverId,
       health: h.health,
       servicesRunning: h.running,
       servicesTotal: h.total,
       branch: p.branch,
       shortSha: shown?.commitSha?.slice(0, 7) ?? null,
       lastDeployAt: (latest?.finishedAt ?? latest?.queuedAt)?.toISOString() ?? null,
-      cpuPct: containerStats.projectCpu(p.slug).pct,
-      cpuSpark: containerStats.projectCpu(p.slug).spark,
+      cpuPct: containerStats.for(p.serverId).projectCpu(p.slug).pct,
+      cpuSpark: containerStats.for(p.serverId).projectCpu(p.slug).spark,
       repoUrl: p.repoUrl,
       repoWebUrl: repoWebUrl(p.repoUrl),
       composePath: p.composePath,

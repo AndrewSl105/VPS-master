@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../api/client";
+import { serverApi, useServerId } from "../../api/server-scope";
 import { Skeleton } from "../../ui/Feedback";
 import { Icon } from "../../ui/Icon";
 import { copyText } from "../../ui/Controls";
@@ -8,9 +9,10 @@ import { useToast } from "../../ui/Toast";
 
 /** Pretty JSON of `docker inspect` (secret env values masked server-side) with search. */
 export function InspectPanel({ containerId }: { containerId: string }) {
+  const sid = useServerId();
   const { data, isPending } = useQuery({
-    queryKey: ["inspect", containerId],
-    queryFn: () => api<unknown>(`/containers/${containerId}/inspect`),
+    queryKey: ["inspect", sid, containerId],
+    queryFn: () => api<unknown>(`${serverApi(sid)}/containers/${containerId}/inspect`),
   });
   const [q, setQ] = useState("");
   const { toast } = useToast();

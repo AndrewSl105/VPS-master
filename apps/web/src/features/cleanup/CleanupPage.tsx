@@ -1,3 +1,4 @@
+import { useEmbeddedInServer } from "../../api/server-scope";
 import { useEffect, useState } from "react";
 import { describeCron, isValidCron, type CleanupItem, type CleanupPlan, type CleanupPolicyDto, type CleanupPolicyInput } from "@panel/shared";
 import { useCleanupDryRun, useCleanupHistory, useCleanupPolicy, useCleanupRun, useSaveCleanupPolicy } from "../../api/hooks";
@@ -76,6 +77,7 @@ function Rule({
 }
 
 export function CleanupPage() {
+  const embedded = useEmbeddedInServer();
   const { data, isPending } = useCleanupPolicy();
   const save = useSaveCleanupPolicy();
   const dry = useCleanupDryRun();
@@ -101,7 +103,11 @@ export function CleanupPage() {
 
   return (
     <div className="max-w-[920px]">
-      <h1 className="text-[40px] leading-tight font-semibold tracking-[-0.02em]">Cleanup</h1>
+      {embedded ? (
+        <h2 className="text-[22px] font-semibold">Cleanup</h2>
+      ) : (
+        <h1 className="text-[40px] leading-tight font-semibold tracking-[-0.02em]">Cleanup</h1>
+      )}
       <p className="mt-2 text-muted">Automatic removal of images, containers and build cache. Volumes are never removed automatically.</p>
 
       <Section title="Schedule" className="mt-8" aside={<Switch label="Run on a schedule" checked={draft.schedule !== null} onChange={(on) => set("schedule", on ? "0 4 * * *" : null)} />}>

@@ -9,7 +9,8 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.0",
@@ -18,22 +19,26 @@
     "@fastify/websocket": "^11.2.0",
     "@node-rs/argon2": "^2.0.2",
     "@panel/shared": "workspace:*",
+    "age-encryption": "^0.3.1",
     "bcryptjs": "^3.0.2",
     "better-sqlite3": "^12.2.0",
     "dockerode": "^4.0.7",
     "drizzle-orm": "^0.44.0",
     "fastify": "^5.4.0",
+    "ssh2": "^1.17.0",
     "zod": "^4.1.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
     "@types/dockerode": "^3.3.42",
     "@types/node": "^22.15.0",
+    "@types/ssh2": "^1.15.6",
     "@types/ws": "^8.18.0",
     "drizzle-kit": "^0.31.4",
     "tsup": "^8.5.0",
     "tsx": "^4.20.0",
     "typescript": "~5.9.2",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "ws": "^8.23.0"
   }
 }

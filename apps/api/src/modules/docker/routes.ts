@@ -17,7 +17,8 @@ import {
 import { db } from "../../db/client";
 import { projects } from "../../db/schema";
 import { audit } from "../../lib/audit";
-import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, docker, invalidateContainerCache, listAllContainers, SYSTEM_LABEL } from "../../lib/docker";
+import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, dockerOf, invalidateContainerCache, listAllContainers, SYSTEM_LABEL } from "../../lib/docker";
+import { serverIdParam } from "../../nodes/registry";
 import { HttpError } from "../../lib/errors";
 import { MIN_SECRET_MASK_LEN } from "../deploy/log";
 import { resolveEnv } from "../env/service";
@@ -61,12 +62,13 @@ export function domainServiceKeys(): Set<string> {
   return new Set(db.select().from(domains).all().map((d) => `${slugById.get(d.projectId)}/${d.serviceName}`));
 }
 
-export function containerDto(c: Docker.ContainerInfo, bySlug: Map<string, ProjectRef>): ContainerDto {
+export function containerDto(serverId: string, c: Docker.ContainerInfo, bySlug: Map<string, ProjectRef>): ContainerDto {
   const composeProject = c.Labels?.[COMPOSE_PROJECT_LABEL] ?? null;
   const project = composeProject ? (bySlug.get(composeProject) ?? null) : null;
   const system = isSystem(c.Labels);
-  const s = containerStats.get(c.Id);
-  const r = containerStats.restartInfo(c.Id);
+  const stats = containerStats.for(serverId);
+  const s = stats.get(c.Id);
+  const r = stats.restartInfo(c.Id);
   return {
     id: c.Id,
     name: (c.Names?.[0] ?? "").replace(/^\//, ""),
@@ -92,10 +94,10 @@ export function containerDto(c: Docker.ContainerInfo, bySlug: Map<string, Projec
   };
 }
 
-async function getContainerInfo(id: string): Promise<Docker.ContainerInspectInfo> {
+async function getContainerInfo(serverId: string, id: string): Promise<Docker.ContainerInspectInfo> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(id)) throw new HttpError(400, "bad_id", "Invalid container id");
   try {
-    return await docker.getContainer(id).inspect();
+    return await dockerOf(serverId).getContainer(id).inspect();
   } catch {
     throw new HttpError(404, "not_found", "Container not found");
   }
@@ -116,22 +118,29 @@ export function secretValuesFor(info: Docker.ContainerInspectInfo): string[] {
   return [...new Set(out)].sort((a, b) => b.length - a.length);
 }
 
+/**
+ * Docker pages of one server. Registered twice: under /api/servers/:serverId/… and, for the local
+ * node, under the pre-0.11 paths (/api/containers …; deprecated aliases).
+ */
 export async function dockerRoutes(app: FastifyInstance) {
   // ── Containers ──
   app.get<{ Querystring: { project?: string } }>("/containers", async (req): Promise<ContainerDto[]> => {
+    const serverId = serverIdParam(req);
     const bySlug = projectsBySlug();
-    let list = await listAllContainers(true);
+    let list = await listAllContainers(serverId, true);
     if (req.query.project) {
       const p = [...bySlug.values()].find((x) => x.id === req.query.project || x.slug === req.query.project);
       const slug = p?.slug ?? req.query.project;
       list = list.filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === slug);
     }
-    return list.map((c) => containerDto(c, bySlug)).sort((a, b) => (a.composeProject ?? "~").localeCompare(b.composeProject ?? "~") || a.name.localeCompare(b.name));
+    return list.map((c) => containerDto(serverId, c, bySlug)).sort((a, b) => (a.composeProject ?? "~").localeCompare(b.composeProject ?? "~") || a.name.localeCompare(b.name));
   });
 
   app.post<{ Params: { id: string; action: string } }>("/containers/:id/:action", async (req) => {
+    const serverId = serverIdParam(req);
+    const docker = dockerOf(serverId);
     const action = containerActionSchema.parse(req.params.action);
-    const info = await getContainerInfo(req.params.id);
+    const info = await getContainerInfo(serverId, req.params.id);
     if (isSystem(info.Config.Labels) && action !== "restart") {
       throw new HttpError(403, "protected", "The panel’s own containers can only be restarted here");
     }
@@ -147,13 +156,14 @@ export async function dockerRoutes(app: FastifyInstance) {
       if (e.statusCode === 304) return { ok: true }; // already in that state
       throw new HttpError(400, "docker_error", e.json?.message ?? e.message);
     }
-    invalidateContainerCache();
+    invalidateContainerCache(serverId);
     audit(req, { action: `container.${action}`, targetType: "container", targetId: info.Id.slice(0, 12), meta: { name: info.Name.replace(/^\//, "") } });
     return { ok: true };
   });
 
   app.get<{ Params: { id: string } }>("/containers/:id/inspect", async (req) => {
-    const info = await getContainerInfo(req.params.id);
+    const serverId = serverIdParam(req);
+    const info = await getContainerInfo(serverId, req.params.id);
     const secrets = secretValuesFor(info);
     // Never ship env values that are (or look like) secrets.
     const env = (info.Config.Env ?? []).map((e) => {
@@ -167,19 +177,22 @@ export async function dockerRoutes(app: FastifyInstance) {
 
   // ── Exposure: risky ports published on all interfaces ──
   app.get<{ Querystring: { project?: string } }>("/security/exposure", async (req): Promise<ExposureReport> => {
-    let list = await listAllContainers(true);
+    const serverId = serverIdParam(req);
+    let list = await listAllContainers(serverId, true);
     if (req.query.project) {
       const p = [...projectsBySlug().values()].find((x) => x.id === req.query.project || x.slug === req.query.project);
       list = list.filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === (p?.slug ?? req.query.project));
     }
-    return { warnings: exposureWarnings(list, domainServiceKeys()), ufw: ufwStatus() };
+    return { warnings: exposureWarnings(list, domainServiceKeys()), ufw: await ufwStatus(serverId) };
   });
 
   // ── Images ──
-  app.get("/images", async (): Promise<ImagesResponse> => {
+  app.get("/images", async (req): Promise<ImagesResponse> => {
+    const serverId = serverIdParam(req);
+    const docker = dockerOf(serverId);
     // `docker system df` reports per-image unique/shared sizes correctly (listImages returns SharedSize=-1).
     type DfImage = { Id: string; RepoTags?: string[] | null; Created: number; Size: number; SharedSize: number; Containers: number };
-    const [df, containers] = await Promise.all([docker.df() as Promise<{ LayersSize?: number; Images?: DfImage[] }>, listAllContainers(true)]);
+    const [df, containers] = await Promise.all([docker.df() as Promise<{ LayersSize?: number; Images?: DfImage[] }>, listAllContainers(serverId, true)]);
     const bySlug = projectsBySlug();
     const usedBy = new Map<string, { id: string; name: string }[]>();
     for (const c of containers) {
@@ -223,9 +236,11 @@ export async function dockerRoutes(app: FastifyInstance) {
   });
 
   app.delete<{ Params: { id: string }; Querystring: { force?: string } }>("/images/:id", async (req) => {
+    const serverId = serverIdParam(req);
+    const docker = dockerOf(serverId);
     const id = req.params.id;
     if (!/^(sha256:)?[a-f0-9]{12,64}$/.test(id)) throw new HttpError(400, "bad_id", "Invalid image id");
-    const containers = await listAllContainers(true);
+    const containers = await listAllContainers(serverId, true);
     const users = containers.filter((c) => c.ImageID === id || c.ImageID === `sha256:${id}`);
     if (users.some((c) => isSystem(c.Labels))) throw new HttpError(403, "protected", "Image is used by the panel itself");
     if (users.length && req.query.force !== "true") {
@@ -242,6 +257,8 @@ export async function dockerRoutes(app: FastifyInstance) {
   });
 
   app.post("/images/pull", async (req) => {
+    const serverId = serverIdParam(req);
+    const docker = dockerOf(serverId);
     const { ref } = z.object({ ref: z.string().trim().min(1).max(300).regex(/^[a-zA-Z0-9][a-zA-Z0-9._\-/:@]*$/) }).parse(req.body);
     await new Promise<void>((resolve, reject) => {
       docker.pull(ref, (err: Error | null, stream: NodeJS.ReadableStream) => {
@@ -254,10 +271,12 @@ export async function dockerRoutes(app: FastifyInstance) {
   });
 
   // ── Volumes ──
-  app.get("/volumes", async (): Promise<VolumeDto[]> => {
+  app.get("/volumes", async (req): Promise<VolumeDto[]> => {
+    const serverId = serverIdParam(req);
+    const docker = dockerOf(serverId);
     const [df, containers] = await Promise.all([
       docker.df() as Promise<{ Volumes?: { Name: string; Driver: string; CreatedAt?: string; Labels?: Record<string, string> | null; UsageData?: { Size: number; RefCount: number } }[] }>,
-      listAllContainers(true),
+      listAllContainers(serverId, true),
     ]);
     return (df.Volumes ?? [])
       .map((v) => {
@@ -278,10 +297,12 @@ export async function dockerRoutes(app: FastifyInstance) {
   });
 
   app.delete<{ Params: { name: string } }>("/volumes/:name", async (req) => {
+    const serverId = serverIdParam(req);
+    const docker = dockerOf(serverId);
     const name = req.params.name;
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/.test(name)) throw new HttpError(400, "bad_name", "Invalid volume name");
     if (name.startsWith("panel_caddy")) throw new HttpError(403, "protected", "Caddy’s certificate volume can’t be removed here");
-    const containers = await listAllContainers(true);
+    const containers = await listAllContainers(serverId, true);
     const users = containers.filter((c) => (c.Mounts ?? []).some((m) => m.Name === name));
     if (users.length) throw new HttpError(409, "in_use", `Attached to ${users.map((c) => c.Names?.[0]?.replace(/^\//, "")).join(", ")}`);
     try {
@@ -295,7 +316,9 @@ export async function dockerRoutes(app: FastifyInstance) {
   });
 
   // ── Networks ──
-  app.get("/networks", async (): Promise<NetworkDto[]> => {
+  app.get("/networks", async (req): Promise<NetworkDto[]> => {
+    const serverId = serverIdParam(req);
+    const docker = dockerOf(serverId);
     const nets = await docker.listNetworks();
     const detailed = await Promise.all(nets.map((n) => docker.getNetwork(n.Id).inspect().catch(() => n)));
     return detailed
@@ -312,6 +335,8 @@ export async function dockerRoutes(app: FastifyInstance) {
   });
 
   app.delete<{ Params: { id: string } }>("/networks/:id", async (req) => {
+    const serverId = serverIdParam(req);
+    const docker = dockerOf(serverId);
     const net = await docker
       .getNetwork(req.params.id)
       .inspect()
@@ -326,7 +351,9 @@ export async function dockerRoutes(app: FastifyInstance) {
   });
 
   // ── Disk usage ──
-  app.get("/system/df", async (): Promise<DiskUsageDto> => {
+  app.get("/system/df", async (req): Promise<DiskUsageDto> => {
+    const serverId = serverIdParam(req);
+    const docker = dockerOf(serverId);
     type DF = {
       LayersSize?: number;
       Images?: { Size: number; SharedSize: number; Containers: number }[];
@@ -368,6 +395,8 @@ export async function dockerRoutes(app: FastifyInstance) {
   });
 
   app.post("/system/prune", async (req) => {
+    const serverId = serverIdParam(req);
+    const docker = dockerOf(serverId);
     const { category } = pruneSchema.parse(req.body);
     let reclaimed = 0;
     let removed = 0;
@@ -399,7 +428,7 @@ export async function dockerRoutes(app: FastifyInstance) {
       reclaimed = r.SpaceReclaimed ?? 0;
       removed = r.VolumesDeleted?.length ?? 0;
     }
-    invalidateContainerCache();
+    invalidateContainerCache(serverId);
     audit(req, { action: "system.prune", meta: { category, removed, reclaimed } });
     return { ok: true, removed, reclaimed };
   });

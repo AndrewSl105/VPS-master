@@ -1,8 +1,9 @@
 # panel
 
-Self-hosted deploy panel for a single VPS — a lightweight Coolify + Portainer replacement:
+Self-hosted deploy panel — a lightweight Coolify + Portainer replacement:
 GitHub → `docker compose` deploys with live logs and one-click rollback, a simple env editor,
 server and container metrics, Docker management, scheduled cleanup, and domains with automatic HTTPS.
+Runs on one VPS, and deploys to as many more servers as you add (by IP and root password).
 
 ## Install
 
@@ -36,6 +37,48 @@ changed services (new image, env or compose config) are recreated. Base images (
 Rollback reuses the snapshot images and the exact env of that deploy, without rebuilding.
 Push-to-deploy: Project → Settings → Auto-deploy (GitHub webhook, `X-Hub-Signature-256` verified).
 
+## Servers
+
+The server the panel runs on is **local**. Add more in **Servers → Add server**: enter the IP (or hostname) and the
+root password, or a private key. The panel:
+
+1. reads the server's SSH host key and shows its fingerprint. Nothing, not even the password, is sent until you confirm it
+   (compare it with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in your provider's console);
+2. checks the OS (Ubuntu 22.04/24.04, Debian 12) and that ports 80/443 are free;
+3. installs its own SSH key, then **forgets the password**: it is never stored;
+4. installs Docker + compose if missing, and starts the node stack (Caddy for the server's domains) in `/var/lib/panel-node`;
+5. detects the public IP and verifies Docker and Caddy through the tunnel.
+
+This takes 1–3 minutes. Users other than root need passwordless sudo. You can choose to connect **through the agent**
+instead of SSH, or use **Add server → Agent command** for servers the panel can't reach over SSH (behind NAT):
+
+```bash
+curl -fsSL https://<panel-domain>/node/install.sh | sudo bash -s -- --join <one-time token>
+```
+
+The agent ([agent/README.md](agent/README.md)) is a small Go service that connects *out* to the panel; it opens no
+ports. Servers can be switched between SSH and the agent at any time without restarting projects. Afterwards:
+
+- **New project → Server** picks where a project runs. Git still runs on the panel (deploy keys and tokens never reach
+  servers); the commit's files are copied to the server, and files git doesn't track (`./data`, uploads) are kept.
+- The sidebar's **server switcher** sets which server the Containers, Images, Volumes, Networks, Disk, Metrics, Cleanup and
+  Terminal pages show. Old URLs such as `/containers` open the local server's pages.
+- Each server has Overview, Docker pages, Metrics, Cleanup, an SSH Terminal and Settings: rename, public IPs, rotate the
+  panel's key, accept a new host key after a reinstall, remove the server.
+- A changed host key stops all connections until you accept it (sudo mode). A server offline for 2 minutes raises an alert;
+  its projects keep running and show "Server unreachable".
+
+Backups stay the same: `panel.db` + `.env.panel` hold everything needed, including the servers' SSH keys (encrypted).
+Details and design decisions: [docs/MULTI_SERVER.md](docs/MULTI_SERVER.md).
+
+## Backups
+
+**Settings → Backups**: connect S3-compatible storage and create the **backup key** (shown once: without it the panel
+backups can't be restored). The panel backs up its own state (panel.db + .env.panel, age-encrypted) on a schedule.
+Project data is backed up per project (**Project → Backups**: volumes, ./data, PostgreSQL dumps) **on its server** with
+restic, straight to S3; it never passes through the panel. Restore the panel with `sudo ./install.sh --restore <file>`
+(or `--restore-latest`).
+
 ## Terminal
 
 Sidebar → **Terminal** opens shells in tabs or separate windows: inside any running container, or a **root shell on the
@@ -53,9 +96,13 @@ claude mcp add --transport http panel https://<panel-domain>/mcp --header "Autho
 
 | Scope | Tools |
 |---|---|
-| read | `list_projects`, `get_project`, `list_deployments`, `get_deployment_log`, `list_containers`, `get_container_logs`, `get_server_status`, `list_env_vars`, `cleanup_dry_run`, `list_domains`, `list_compose_services`, `check_domain_dns` |
+| read | `list_servers`, `get_server`, `list_projects`, `get_project`, `list_deployments`, `get_deployment_log`, `list_containers`, `get_container_logs`, `get_server_status`, `list_env_vars`, `cleanup_dry_run`, `list_domains`, `list_compose_services`, `check_domain_dns` |
 | deploy | read + `deploy_project`, `rollback_project`, `cancel_deployment`, `project_action`, `container_action` |
-| admin | deploy + `set_env_vars`, `run_cleanup`, `add_domain`, `update_domain`, `remove_domain`, `sync_proxy` |
+| admin | deploy + `set_env_vars`, `run_cleanup`, `add_domain`, `update_domain`, `remove_domain`, `sync_proxy`, `server_action` (`check` / `sync_proxy` / `rekey` / `restart_docker` / `update_agent`), `create_server_join_token` |
+
+Tools about containers and the host (`list_containers`, `get_container_logs`, `container_action`, `get_server_status`,
+`cleanup_dry_run`, `run_cleanup`) take an optional `server` (name or id); with more than one server it is required, and
+the error lists the choices. Servers are added only in the UI: passwords never go through MCP.
 
 Secret values are never returned. All writes are audited with the token's name. Example prompt:
 *"Add s3.example.com for red-cube → minio:9000 with the S3 preset and tell me which DNS record to create."*
@@ -69,6 +116,10 @@ proxy timeouts (S3 preset for large uploads), `www` redirect, basic auth. Domain
 downtime, expiring certificates and DNS drift raise alerts.
 
 ## Develop
+
+Agent (Go 1.23+): `pnpm agent:check` (vet, golangci-lint, race tests), `pnpm agent:build` (binaries the panel serves).
+Protocol types: edit `proto/agent-protocol.schema.json`, run `pnpm proto:gen`.
+
 
 ```bash
 pnpm install

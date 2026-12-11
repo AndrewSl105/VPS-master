@@ -3,8 +3,9 @@ import { z } from "zod";
 import type { ContainerSeries, HostSeries, MetricsRange, TopConsumer } from "@panel/shared";
 import { sqlite } from "../../db/client";
 import { listAllContainers } from "../../lib/docker";
+import { LOCAL_SERVER_ID, nodes } from "../../nodes/registry";
 import { containerStats } from "../docker/stats";
-import { hostSampler } from "../host/sampler";
+import { hostSamplers } from "../host/sampler";
 import { getProject } from "../projects/service";
 
 /** Prepare on first use: statements must not be compiled before migrations have run. */
@@ -23,16 +24,25 @@ const RANGES: Record<MetricsRange, { ms: number; resolution: "raw" | "1m" | "15m
   "7d": { ms: 7 * 24 * 3600_000, resolution: "15m", step: 900_000 },
   "30d": { ms: 30 * 24 * 3600_000, resolution: "15m", step: 900_000 },
 };
-const rangeSchema = z.object({ range: z.enum(["1h", "24h", "7d", "30d"]).default("1h"), project: z.string().optional() });
+const rangeSchema = z.object({
+  range: z.enum(["1h", "24h", "7d", "30d"]).default("1h"),
+  project: z.string().optional(),
+  /** Server id; defaults to the local node. */
+  server: z.string().default(LOCAL_SERVER_ID),
+});
+const serverQuery = z.object({ server: z.string().default(LOCAL_SERVER_ID) });
+
+/** Validated server id from a query (404 for an unknown server). */
+const serverParam = (q: unknown) => nodes.server(serverQuery.parse(q ?? {}).server).id;
 
 const hostQuery = lazyStmt(`
   SELECT ts, cpu_pct, load1, mem_used, mem_cached, mem_total, swap_used, disk_root_used, disk_root_total, disk_docker_used, net_rx_bps, net_tx_bps
-  FROM host_metrics WHERE resolution = ? AND ts >= ? ORDER BY ts`);
+  FROM host_metrics WHERE server_id = ? AND resolution = ? AND ts >= ? ORDER BY ts`);
 
 // Container samples of one tick share the same ts, so per-service sums group cleanly.
 const containerQuery = lazyStmt(`
   SELECT ts, service, sum(cpu_pct) cpu, sum(mem_usage) mem, sum(net_rx_bps) rx, sum(net_tx_bps) tx
-  FROM container_metrics WHERE resolution = ? AND ts >= ? AND compose_project = ?
+  FROM container_metrics WHERE server_id = ? AND resolution = ? AND ts >= ? AND compose_project = ?
   GROUP BY ts, service ORDER BY ts`);
 
 /** Insert nulls where samples are missing so charts show gaps instead of straight lines across outages. */
@@ -47,14 +57,15 @@ function withGaps<T extends { ts: number }>(rows: T[], step: number): (T | null)
 
 export async function metricsRoutes(app: FastifyInstance) {
   app.get("/metrics/host", async (req): Promise<HostSeries> => {
-    const { range } = rangeSchema.parse(req.query);
+    const { range, server } = rangeSchema.parse(req.query);
+    const serverId = nodes.server(server).id;
     const r = RANGES[range];
     type Row = {
       ts: number; cpu_pct: number; load1: number | null; mem_used: number; mem_cached: number | null; mem_total: number;
       swap_used: number | null; disk_root_used: number | null; disk_root_total: number | null; disk_docker_used: number | null;
       net_rx_bps: number | null; net_tx_bps: number | null;
     };
-    const rows = withGaps(hostQuery.all(r.resolution, Date.now() - r.ms) as Row[], r.step);
+    const rows = withGaps(hostQuery.all(serverId, r.resolution, Date.now() - r.ms) as Row[], r.step);
     const pick = <K extends keyof Row>(k: K) => rows.map((x) => (x ? (x[k] as number | null) : null));
     const last = rows.filter(Boolean).at(-1) ?? null;
     return {
@@ -79,7 +90,7 @@ export async function metricsRoutes(app: FastifyInstance) {
     const p = getProject(q.project);
     const r = RANGES[q.range];
     type Row = { ts: number; service: string; cpu: number; mem: number; rx: number; tx: number };
-    const rows = containerQuery.all(r.resolution, Date.now() - r.ms, p.slug) as Row[];
+    const rows = containerQuery.all(p.serverId, r.resolution, Date.now() - r.ms, p.slug) as Row[];
     const tsList = [...new Set(rows.map((x) => x.ts))].sort((a, b) => a - b);
     const services = [...new Set(rows.map((x) => x.service))].sort();
     const idx = new Map(tsList.map((t, i) => [t, i]));
@@ -97,9 +108,10 @@ export async function metricsRoutes(app: FastifyInstance) {
     return { range: q.range, resolution: r.resolution, ts: tsList, services, series };
   });
 
-  app.get("/metrics/top", async (): Promise<{ cpu: TopConsumer[]; mem: TopConsumer[] }> => {
-    const all = containerStats.all();
-    const names = new Map((await listAllContainers()).map((c) => [c.Id, c]));
+  app.get("/metrics/top", async (req): Promise<{ cpu: TopConsumer[]; mem: TopConsumer[] }> => {
+    const serverId = serverParam(req.query);
+    const all = containerStats.for(serverId).all();
+    const names = new Map((await listAllContainers(serverId)).map((c) => [c.Id, c]));
     const toDto = (s: (typeof all)[number]): TopConsumer => ({
       id: s.id,
       name: s.name,
@@ -118,11 +130,13 @@ export async function metricsRoutes(app: FastifyInstance) {
 }
 
 export async function metricsWsRoutes(app: FastifyInstance) {
-  /** Live feed: every host sample (5s) and container batch (10s). */
-  app.get("/ws/metrics/live", { websocket: true }, (socket) => {
+  /** Live feed of one server (?server=, default local): every host sample (5s) and container batch (10s). */
+  app.get<{ Querystring: { server?: string } }>("/ws/metrics/live", { websocket: true }, (socket, req) => {
+    const serverId = req.query.server || LOCAL_SERVER_ID;
     const send = (msg: unknown) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(msg));
-    const offHost = hostSampler.onSample((s) => send({ type: "host", sample: s }));
-    const offCtr = containerStats.onSamples((samples) =>
+    const offHost = hostSamplers.onSample((id, s) => id === serverId && send({ type: "host", sample: s }));
+    const offCtr = containerStats.onSamples((id, samples) =>
+      id === serverId &&
       send({ type: "containers", t: samples[0]?.t ?? Date.now(), samples: samples.map((s) => ({ id: s.id, composeProject: s.composeProject, service: s.service, cpuPct: s.cpuPct, memUsage: s.memUsage, netRxBps: s.netRxBps, netTxBps: s.netTxBps })) }),
     );
     socket.on("close", () => {

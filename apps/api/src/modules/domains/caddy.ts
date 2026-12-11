@@ -1,39 +1,58 @@
 import http from "node:http";
 import fs from "node:fs";
 import tls from "node:tls";
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { db } from "../../db/client";
 import { domains, projects } from "../../db/schema";
-import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, docker, SYSTEM_LABEL } from "../../lib/docker";
+import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, dockerOf, SYSTEM_LABEL } from "../../lib/docker";
+import { CADDY_SOCKET } from "../../nodes/local";
+import { LOCAL_SERVER_ID, nodes } from "../../nodes/registry";
 
-export const CADDY_SOCKET = process.env.CADDY_ADMIN_SOCKET ?? "/run/caddy-admin/admin.sock";
-/** The panel's own network (panel + Caddy). Projects used to share it; now each has its own, below. */
+/**
+ * Two different socket paths, never to be mixed up:
+ * - CADDY_SOCKET: where Caddy listens for its admin API *inside its own container* (`admin.listen`
+ *   in the pushed config). Pushing another path there would move the admin API out of reach.
+ * - nodes.caddyAdminSocket(serverId): the path the panel dials to reach that node's admin API
+ *   (for local both are the same file).
+ */
+export { CADDY_SOCKET };
+/** The node's own network (Caddy, and on the panel's server the panel). Projects used to share it; now each has its own, below. */
 export const PROXY_NETWORK = "panel_proxy";
 const CADDY_HOST = process.env.CADDY_HOST ?? "caddy";
-const CADDY_CONTAINER = process.env.CADDY_CONTAINER ?? "panel-caddy";
+/** Caddy's container on a node: the panel's own stack locally, the panel-node stack elsewhere. */
+const caddyContainerOf = (serverId: string) => (serverId === LOCAL_SERVER_ID ? (process.env.CADDY_CONTAINER ?? "panel-caddy") : "panel-node-caddy");
+
+/** Admin socket inside a remote node's Caddy container (panel-node stack); on the host: /run/panel-node/caddy/admin.sock. */
+export const NODE_CADDY_SOCKET = "/run/caddy-admin/admin.sock";
+
+/** The node whose Caddy also serves the panel's own domain. */
+export const PANEL_SERVER_ID = LOCAL_SERVER_ID;
 
 /** Network alias a service gets on its project's proxy network; Caddy dials `<alias>:<port>`. */
 export const proxyAlias = (slug: string, service: string) => `p-${slug}-${service}`.toLowerCase().replace(/[^a-z0-9.-]/g, "-");
 
 /**
- * Network between Caddy and one project's services that have a domain. Per project, not shared: on a
- * shared network every project's `be`, `web`, `db`… answer to the same service name, so a container
- * could reach another project's service with the same name (Docker DNS returns all of them).
+ * Network between Caddy and one project's services that have a domain, on the project's server. Per
+ * project, not shared: on a shared network every project's `be`, `web`, `db`… answer to the same
+ * service name, so a container could reach another project's service with the same name (Docker DNS
+ * returns all of them).
  */
 export const projectProxyNetwork = (slug: string) => `${PROXY_NETWORK}_${slug}`.toLowerCase().replace(/[^a-z0-9_.-]/g, "-");
 
-/** The panel's network or a project proxy network: managed by the panel, not removable from the UI. */
+/** The node's network or a project proxy network: managed by the panel, not removable from the UI. */
 export const isProxyNetwork = (name: string) => name === PROXY_NETWORK || name.startsWith(`${PROXY_NETWORK}_`);
 
 const alreadyThere = (err: unknown) => /already exists|already attached|endpoint with name/i.test((err as Error)?.message ?? "");
 
 /**
- * Create the project's proxy network if needed and connect Caddy to it. Throws if the network cannot be
- * created (a deploy that needs it cannot start); returns an error message if Caddy could not be connected
- * (routes to this project fail until it is; every syncCaddy retries).
+ * Create the project's proxy network on its server if needed and connect that server's Caddy to it.
+ * Throws if the network cannot be created (a deploy that needs it cannot start); returns an error
+ * message if Caddy could not be connected (routes to this project fail until it is; every syncCaddy retries).
  */
-export async function ensureProjectProxyNetwork(slug: string): Promise<{ name: string; caddyError: string | null }> {
+export async function ensureProjectProxyNetwork(serverId: string, slug: string): Promise<{ name: string; caddyError: string | null }> {
+  const docker = dockerOf(serverId);
+  const caddy = caddyContainerOf(serverId);
   const name = projectProxyNetwork(slug);
   let info = await docker
     .getNetwork(name)
@@ -48,44 +67,45 @@ export async function ensureProjectProxyNetwork(slug: string): Promise<{ name: s
     info = await docker.getNetwork(name).inspect();
   }
   const containers = Object.values((info.Containers ?? {}) as Record<string, { Name?: string }>);
-  if (containers.some((c) => c.Name === CADDY_CONTAINER)) return { name, caddyError: null };
+  if (containers.some((c) => c.Name === caddy)) return { name, caddyError: null };
   const caddyError = await docker
     .getNetwork(name)
-    .connect({ Container: CADDY_CONTAINER })
+    .connect({ Container: caddy })
     .then(
       () => null,
-      (err) => (alreadyThere(err) ? null : `Could not connect ${CADDY_CONTAINER} to ${name}: ${(err as Error).message}`),
+      (err) => (alreadyThere(err) ? null : `Could not connect ${caddy} to ${name}: ${(err as Error).message}`),
     );
   return { name, caddyError };
 }
 
-/** Make sure Caddy is on the proxy network of every project with a domain (e.g. after Caddy was recreated). */
-export async function ensureProxyNetworks(log?: FastifyBaseLogger) {
+/** Make sure a node's Caddy is on the proxy network of every project there with a domain (e.g. after Caddy was recreated). */
+export async function ensureProxyNetworks(serverId: string, log?: FastifyBaseLogger) {
   const slugs = db
     .selectDistinct({ slug: projects.slug })
     .from(domains)
     .innerJoin(projects, eq(projects.id, domains.projectId))
+    .where(eq(projects.serverId, serverId))
     .all()
     .map((r) => r.slug);
   for (const slug of slugs) {
-    const res = await ensureProjectProxyNetwork(slug).catch((err: Error) => ({ name: projectProxyNetwork(slug), caddyError: err.message }));
-    if (res.caddyError) log?.warn(res.caddyError);
+    const res = await ensureProjectProxyNetwork(serverId, slug).catch((err: Error) => ({ name: projectProxyNetwork(slug), caddyError: err.message }));
+    if (res.caddyError) log?.warn({ serverId }, res.caddyError);
   }
 }
 
 /** Disconnect Caddy from a project's proxy network and remove it (project deleted). Best effort. */
-export async function removeProjectProxyNetwork(slug: string) {
-  const net = docker.getNetwork(projectProxyNetwork(slug));
-  await net.disconnect({ Container: CADDY_CONTAINER, Force: true }).catch(() => undefined);
+export async function removeProjectProxyNetwork(serverId: string, slug: string) {
+  const net = dockerOf(serverId).getNetwork(projectProxyNetwork(slug));
+  await net.disconnect({ Container: caddyContainerOf(serverId), Force: true }).catch(() => undefined);
   await net.remove().catch(() => undefined);
 }
 
-function admin(method: string, path: string, body?: unknown): Promise<{ status: number; text: string }> {
+function admin(serverId: string, method: string, path: string, body?: unknown): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? undefined : JSON.stringify(body);
     const req = http.request(
       {
-        socketPath: CADDY_SOCKET,
+        socketPath: nodes.caddyAdminSocket(serverId),
         path,
         method,
         // Caddy's admin API checks Host/Origin; for a unix socket any fixed host works.
@@ -105,7 +125,13 @@ function admin(method: string, path: string, body?: unknown): Promise<{ status: 
   });
 }
 
-export const caddyAvailable = () => fs.existsSync(CADDY_SOCKET);
+export function caddyAvailable(serverId: string): boolean {
+  try {
+    return fs.existsSync(nodes.caddyAdminSocket(serverId));
+  } catch {
+    return false;
+  }
+}
 
 export interface RouteDomain {
   hostname: string;
@@ -129,7 +155,13 @@ const NS = 1_000_000_000;
  * reverse_proxy keeps the original Host and adds X-Forwarded-For/Proto/Host (Caddy defaults) — S3
  * presigned URLs depend on Host, so no header rewriting here.
  */
-export function buildCaddyConfigFrom(input: { panelDomain?: string | null; email?: string | null; domains: RouteDomain[] }) {
+export function buildCaddyConfigFrom(input: {
+  panelDomain?: string | null;
+  email?: string | null;
+  domains: RouteDomain[];
+  /** Caddy's admin socket inside its container (default: the panel stack's). */
+  adminSocket?: string;
+}) {
   const { panelDomain, email } = input;
   const securityHeaders = { handler: "headers", response: { set: { "Strict-Transport-Security": ["max-age=31536000"] }, delete: ["Server"] } };
   const encode = { handler: "encode", encodings: { zstd: {}, gzip: {} } };
@@ -167,7 +199,7 @@ export function buildCaddyConfigFrom(input: { panelDomain?: string | null; email
   }
 
   return {
-    admin: { listen: `unix/${CADDY_SOCKET}` },
+    admin: { listen: `unix/${input.adminSocket ?? CADDY_SOCKET}` },
     apps: {
       http: { servers: { srv0: { listen: [":443"], routes } } },
       tls: { automation: { policies: [{ issuers: [{ module: "acme", ...(email ? { email } : {}) }] }] } },
@@ -175,17 +207,21 @@ export function buildCaddyConfigFrom(input: { panelDomain?: string | null; email
   };
 }
 
-/** Config from the database: only domains whose DNS is ready (active) or already routed (error). */
-export function buildCaddyConfig() {
+/**
+ * Config for one node from the database: only domains of projects on that node whose DNS is ready
+ * (active) or already routed (error). The panel's own domain only goes to the panel's node.
+ */
+export function buildCaddyConfig(serverId: string = LOCAL_SERVER_ID) {
   const rows = db
     .select({ d: domains, slug: projects.slug })
     .from(domains)
     .innerJoin(projects, eq(projects.id, domains.projectId))
-    .where(inArray(domains.status, ["active", "error"]))
+    .where(and(inArray(domains.status, ["active", "error"]), eq(projects.serverId, serverId)))
     .orderBy(asc(domains.hostname))
     .all();
   return buildCaddyConfigFrom({
-    panelDomain: process.env.PANEL_DOMAIN,
+    panelDomain: serverId === PANEL_SERVER_ID ? process.env.PANEL_DOMAIN : null,
+    adminSocket: nodes.server(serverId).transport === "local" ? CADDY_SOCKET : NODE_CADDY_SOCKET,
     email: process.env.ACME_EMAIL,
     domains: rows.map(({ d, slug }) => ({
       hostname: d.hostname,
@@ -201,48 +237,70 @@ export function buildCaddyConfig() {
   });
 }
 
-let lastPushed = "";
+/** Per node: the config text Caddy reported after our last push. */
+const lastPushed = new Map<string, string>();
 
-/** Push config to Caddy if it differs from what Caddy runs now. Returns null on success or an error message. */
-export async function syncCaddy(log?: FastifyBaseLogger, force = false): Promise<string | null> {
-  if (!caddyAvailable()) return "Caddy admin socket not found (is the caddy container running with the panel's compose file?)";
-  // A recreated Caddy container (install.sh --update) has lost its project networks: reconnect first.
-  await ensureProxyNetworks(log);
-  const desired = buildCaddyConfig();
+/**
+ * Push a node's config to its Caddy if it differs from what Caddy runs now. Returns null on success or
+ * an error message.
+ */
+export async function syncCaddy(serverId: string, log?: FastifyBaseLogger, force = false): Promise<string | null> {
+  if (!caddyAvailable(serverId)) return "Caddy admin socket not found (is the caddy container running with the panel's compose file?)";
+  // A recreated Caddy container (install.sh --update, node stack update) has lost its project networks: reconnect first.
+  await ensureProxyNetworks(serverId, log);
+  const desired = buildCaddyConfig(serverId);
   const desiredText = JSON.stringify(desired);
   try {
     if (!force) {
-      const cur = await admin("GET", "/config/");
-      if (cur.status === 200 && lastPushed === desiredText && cur.text.trim() === lastPushed) return null;
+      const cur = await admin(serverId, "GET", "/config/");
+      const last = lastPushed.get(serverId);
+      if (cur.status === 200 && last === desiredText && cur.text.trim() === last) return null;
     }
-    const res = await admin("POST", "/load", desired);
+    const res = await admin(serverId, "POST", "/load", desired);
     if (res.status >= 300) {
       const msg = `Caddy rejected the config (${res.status}): ${res.text.slice(0, 300)}`;
-      log?.error(msg);
+      log?.error({ serverId }, msg);
       return msg;
     }
-    const after = await admin("GET", "/config/");
-    lastPushed = after.text.trim();
-    log?.info({ routes: desired.apps.http.servers.srv0.routes.length }, "caddy config synced");
+    const after = await admin(serverId, "GET", "/config/");
+    lastPushed.set(serverId, after.text.trim());
+    log?.info({ serverId, routes: desired.apps.http.servers.srv0.routes.length }, "caddy config synced");
     return null;
   } catch (err) {
     const msg = `Caddy admin API unreachable: ${(err as Error).message}`;
-    log?.warn(msg);
+    log?.warn({ serverId }, msg);
     return msg;
   }
 }
 
+/** Sync every node one after another. Returns the first error (prefixed with the server) or null. */
+export async function syncAllCaddy(log?: FastifyBaseLogger, force = false): Promise<string | null> {
+  let first: string | null = null;
+  const ids = nodes.readyIds();
+  const many = ids.length > 1;
+  for (const id of ids) {
+    const err = await syncCaddy(id, log, force);
+    if (err && !first) first = many ? `${nodes.server(id).name}: ${err}` : err;
+  }
+  return first;
+}
+
 export function startCaddySync(log: FastifyBaseLogger) {
   // Caddy starts after the panel is healthy; try soon, then keep it converged.
-  setTimeout(() => void syncCaddy(log, true), 5_000).unref();
-  setInterval(() => void syncCaddy(log), 5 * 60_000).unref();
+  setTimeout(() => void syncAllCaddy(log, true), 5_000).unref();
+  setInterval(() => void syncAllCaddy(log), 5 * 60_000).unref();
+  // A node that comes back gets its config right away.
+  nodes.onStatusChange((serverId, status, prev) => {
+    if (status === "online" && prev !== "online" && prev !== "connecting") void syncCaddy(serverId, log, true);
+  });
 }
 
 /** Connect running containers of a service to its project's proxy network (with its alias) right away. */
-export async function attachServiceToProxy(slug: string, service: string) {
+export async function attachServiceToProxy(serverId: string, slug: string, service: string) {
   // Best effort throughout: the next deploy attaches it via the compose override anyway.
-  const ensured = await ensureProjectProxyNetwork(slug).catch(() => null);
+  const ensured = await ensureProjectProxyNetwork(serverId, slug).catch(() => null);
   if (!ensured) return;
+  const docker = dockerOf(serverId);
   const list = await docker
     .listContainers({
       all: true,
@@ -262,10 +320,20 @@ export interface CertInfo {
   expiresAt: string | null;
 }
 
-/** Ask Caddy (via TLS with SNI) which certificate it serves for a hostname. */
-export function certStatus(hostname: string): Promise<CertInfo> {
+/**
+ * Address to reach a node's Caddy on :443. Local: the caddy container on the shared network.
+ * Other nodes: their public IP.
+ */
+export function caddyHostOf(serverId: string): string {
+  if (serverId === LOCAL_SERVER_ID) return CADDY_HOST;
+  const s = nodes.server(serverId);
+  return s.publicIpv4 ?? s.publicIpv6 ?? s.host ?? CADDY_HOST;
+}
+
+/** Ask a node's Caddy (via TLS with SNI) which certificate it serves for a hostname. */
+export function certStatus(serverId: string, hostname: string): Promise<CertInfo> {
   return new Promise((resolve) => {
-    const sock = tls.connect({ host: CADDY_HOST, port: 443, servername: hostname, rejectUnauthorized: false, timeout: 4000 }, () => {
+    const sock = tls.connect({ host: caddyHostOf(serverId), port: 443, servername: hostname, rejectUnauthorized: false, timeout: 4000 }, () => {
       const cert = sock.getPeerCertificate();
       sock.end();
       if (!cert || !cert.subject) return resolve({ status: "pending", issuer: null, expiresAt: null });
@@ -285,4 +353,14 @@ export function certStatus(hostname: string): Promise<CertInfo> {
       resolve({ status: "unknown", issuer: null, expiresAt: null });
     });
   });
+}
+
+/** Is the node's Caddy admin API answering? Null on success, or the error. */
+export async function caddyPing(serverId: string): Promise<string | null> {
+  try {
+    const r = await admin(serverId, "GET", "/config/");
+    return r.status === 200 ? null : `Caddy admin API answered ${r.status}`;
+  } catch (err) {
+    return `Caddy admin API unreachable: ${(err as Error).message}`;
+  }
 }

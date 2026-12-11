@@ -1,0 +1,1 @@
+ALTER TABLE `servers` ADD `reprovision_at` integer;

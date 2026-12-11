@@ -73,6 +73,31 @@ export async function ensureRepo(repoDir: string, url: string) {
   }
 }
 
+/** Bare cache repo (no working tree) with `origin` = url. */
+export async function ensureBareRepo(repoDir: string, url: string) {
+  ensureDir(repoDir);
+  if (!fs.existsSync(path.join(repoDir, "HEAD"))) {
+    await git(["init", "-q", "--bare", repoDir]);
+    await git(["-C", repoDir, "remote", "add", "origin", url]);
+  } else {
+    await git(["-C", repoDir, "remote", "set-url", "origin", url]);
+  }
+}
+
+/** Tracked file paths at a commit (regular files and symlinks; no submodule entries). */
+export async function listFilesAt(repoDir: string, sha: string): Promise<string[]> {
+  const res = await git(["-C", repoDir, "ls-tree", "-r", "-z", "--full-tree", sha], { keepBytes: 64 * 1024 * 1024 });
+  return res.stdout
+    .split("\0")
+    .filter(Boolean)
+    .map((entry) => {
+      const [meta, file] = [entry.slice(0, entry.indexOf("\t")), entry.slice(entry.indexOf("\t") + 1)];
+      return { type: meta.split(" ")[1], file };
+    })
+    .filter((e) => e.type === "blob")
+    .map((e) => e.file);
+}
+
 export async function lsRemote(url: string, branch: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   const res = await runOk("git", ["ls-remote", "--", url, `refs/heads/${branch}`], { env, timeoutMs: 60_000, cleanEnv: true });
   const sha = res.stdout.trim().split(/\s+/)[0];

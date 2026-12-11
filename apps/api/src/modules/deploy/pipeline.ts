@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { serializeDotenv, type DeployStep } from "@panel/shared";
@@ -6,10 +5,14 @@ import { db } from "../../db/client";
 import { deployments, domains, projects } from "../../db/schema";
 import { ensureProjectProxyNetwork, projectProxyNetwork, proxyAlias } from "../domains/caddy";
 import { decrypt, encrypt } from "../../lib/crypto";
-import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, containerLogTail, docker, imageExists, invalidateContainerCache } from "../../lib/docker";
-import { ensureDir, projectPaths } from "../../lib/paths";
+import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, containerLogTail, dockerOf, imageExists, invalidateContainerCache } from "../../lib/docker";
+import { ensureDir, gitCacheDir, panelProjectPaths, projectPaths } from "../../lib/paths";
+import { nodes } from "../../nodes/registry";
 import { latestVersionId, resolveEnv } from "../env/service";
-import { checkout, commitInfo, ensureRepo, fetchRef, gitAuth, hasCommit, revParse, shortSha } from "../git/git";
+import { checkout, commitInfo, ensureBareRepo, ensureRepo, fetchRef, gitAuth, hasCommit, revParse, shortSha } from "../git/git";
+import { getSetting } from "../settings/service";
+import { buildSlots } from "./build-slots";
+import { syncTree } from "./sync";
 import { compose, composeConfig, composeLocation, writeOverride, type ComposeService } from "./compose";
 import { DeployLog } from "./log";
 import { imageFingerprint, reusableRef } from "./reuse";
@@ -43,9 +46,9 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
   const project = db.select().from(projects).where(eq(projects.id, dep.projectId)).get();
   if (!project) return;
 
-  const paths = projectPaths(project.slug);
-  ensureDir(paths.logs);
-  const logFile = path.join(paths.logs, `${dep.id}.log`);
+  const panelPaths = panelProjectPaths(project.slug);
+  ensureDir(panelPaths.logs);
+  const logFile = path.join(panelPaths.logs, `${dep.id}.log`);
   const log = new DeployLog(dep.id, logFile);
   update(dep.id, { status: "building", startedAt: new Date(), logPath: logFile });
   log.status("building");
@@ -64,58 +67,83 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     }
   };
   const onLine = (line: string, stream: "out" | "err") => log.line(line, stream);
+  const serverId = project.serverId;
+  const refreshContainers = () => invalidateContainerCache(serverId);
 
   const target = dep.rollbackOfId
     ? db.select().from(deployments).where(eq(deployments.id, dep.rollbackOfId)).get()
     : undefined;
 
   try {
+    const node = nodes.get(serverId);
+    const server = nodes.server(serverId);
+    // Local: the git working copy is the project directory compose runs in (pre-0.11 behaviour).
+    const paths = projectPaths(node, project.slug);
+    log.info(`Server: ${server.name} (${server.transport})`);
     log.info(
-      dep.mode === "rollback"
+      dep.mode === "restore"
+        ? `Restore of ${shortSha(dep.commitSha ?? "")} after the server was rebuilt (same env as deployment ${dep.rollbackOfId}; images are rebuilt)`
+        : dep.mode === "rollback"
         ? `Rollback to ${shortSha(dep.commitSha ?? "")} (deployment ${dep.rollbackOfId}) — no rebuild`
         : dep.mode === "redeploy"
           ? `Redeploy of ${shortSha(dep.commitSha ?? "")} (no pull)`
           : `Deploy latest from ${project.branch}`,
     );
 
-    // 1. Fetch + checkout
+    // Git always runs on the panel (keys and tokens never reach a node). Local: the working copy is the
+    // project directory, as before 0.11. Remote: a bare cache here, files copied to the node ("sync").
+    const remote = node.kind !== "local";
+    const gitDir = remote ? gitCacheDir(project.slug) : paths.repo;
+
+    // 1. Fetch (+ checkout locally)
     const sha = await step("fetch", async () => {
       const auth = gitAuth(project);
       log.addSecrets(auth.secrets);
       try {
-        await ensureRepo(paths.repo, project.repoUrl);
+        if (remote) await ensureBareRepo(gitDir, project.repoUrl);
+        else await ensureRepo(gitDir, project.repoUrl);
         let sha = dep.commitSha;
         const opts = { env: auth.env, onLine, signal };
         if (dep.mode === "latest") {
           log.info(`git fetch origin ${project.branch}`);
-          await fetchRef(paths.repo, project.branch, opts);
-          if (sha && !(await hasCommit(paths.repo, sha))) await fetchRef(paths.repo, sha, opts);
-          sha ??= await revParse(paths.repo, "FETCH_HEAD");
+          await fetchRef(gitDir, project.branch, opts);
+          if (sha && !(await hasCommit(gitDir, sha))) await fetchRef(gitDir, sha, opts);
+          sha ??= await revParse(gitDir, "FETCH_HEAD");
         } else {
           if (!sha) throw new Error("No commit to redeploy");
-          if (!(await hasCommit(paths.repo, sha))) {
+          if (!(await hasCommit(gitDir, sha))) {
             log.info(`Commit ${shortSha(sha)} not in cache, fetching it`);
-            await fetchRef(paths.repo, sha, opts);
+            await fetchRef(gitDir, sha, opts);
           }
         }
-        await checkout(paths.repo, sha, { onLine });
-        const info = await commitInfo(paths.repo, sha);
+        if (!remote) await checkout(gitDir, sha, { onLine });
+        const info = await commitInfo(gitDir, sha);
         update(dep.id, { commitSha: sha, commitMessage: info.message, commitAuthor: info.author });
-        log.info(`Checked out ${shortSha(sha)} “${info.message}” by ${info.author}`);
+        log.info(`${remote ? "Fetched" : "Checked out"} ${shortSha(sha)} “${info.message}” by ${info.author}`);
         return sha;
       } finally {
         auth.cleanup();
       }
     });
 
+    // 1b. Copy the commit's files to the node (untracked files such as ./data stay untouched)
+    if (remote) {
+      await step("sync", async () => {
+        log.info(`Copying ${shortSha(sha)} to ${server.name}:${paths.repo}`);
+        const r = await syncTree({ node, gitDir, sha, repoDir: paths.repo, signal, log: (t) => log.info(t) });
+        log.info(`${r.files} file(s) in place; files not tracked by git were left as they are`);
+      });
+    }
+
     // 2. Env
     const services = await step("env", async () => {
       const loc = composeLocation(project);
-      if (!fs.existsSync(loc.composeFile)) {
+      if (!(await node.fs.exists(loc.composeFile))) {
         throw new Error(`Compose file not found: ${path.posix.join(project.rootDir, project.composePath)}`);
       }
       let snap: ResolvedSnapshot;
-      if (dep.mode === "rollback") {
+      // rollback and restore bring back the exact env of the target deployment.
+      if (dep.mode === "rollback" || dep.mode === "restore") {
         if (!target?.envResolvedEnc) throw new Error("Env snapshot of the target deployment is missing");
         snap = JSON.parse(decrypt(target.envResolvedEnc)) as ResolvedSnapshot;
         log.info(`Restoring env snapshot from ${shortSha(target.commitSha ?? "")}`);
@@ -125,11 +153,10 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
       }
       log.addSecrets(snap.secretKeys.map((k) => snap.vars[k] ?? ""));
       const entries = Object.entries(snap.vars).map(([key, value]) => ({ key, value }));
-      fs.writeFileSync(loc.envFile, serializeDotenv(entries), { mode: 0o600 });
-      fs.chmodSync(loc.envFile, 0o600);
+      await node.fs.writeFile(loc.envFile, serializeDotenv(entries), 0o600);
       update(dep.id, {
         envResolvedEnc: encrypt(JSON.stringify(snap)),
-        envVersionId: dep.mode === "rollback" ? (target?.envVersionId ?? null) : latestVersionId(project.id),
+        envVersionId: dep.mode === "rollback" || dep.mode === "restore" ? (target?.envVersionId ?? null) : latestVersionId(project.id),
       });
       log.info(`Wrote ${entries.length} variable(s) to ${path.posix.join(project.rootDir, ".env")} (values hidden)`);
 
@@ -146,7 +173,7 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     if (dep.mode === "rollback") {
       imageTags = target?.imageTags ?? {};
       for (const [svc, ref] of Object.entries(imageTags)) {
-        if (!(await imageExists(ref))) {
+        if (!(await imageExists(serverId, ref))) {
           throw new StepError("tag", new Error(`Snapshot image ${ref} for "${svc}" no longer exists (removed by cleanup?)`));
         }
       }
@@ -154,23 +181,31 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     } else {
       const buildable = Object.entries(services).filter(([, s]) => s.build);
       await step("build", async () => {
-        if (buildable.length) {
-          // Base images are refreshed only on an explicit redeploy: on a regular deploy a moved upstream
-          // tag (node:24-alpine, golang:…) would otherwise cold-rebuild and restart every service.
-          const buildArgs = dep.mode === "redeploy" ? ["build", "--pull"] : ["build"];
-          log.info(`docker compose ${buildArgs.join(" ")} (${buildable.map(([n]) => n).join(", ")}) — unchanged layers come from cache`);
-          await compose(project, buildArgs, { onLine, signal }, false);
-        } else {
-          log.info("No services with a build section");
-        }
-        if (buildable.length < Object.keys(services).length) {
-          log.info("Pulling images for image-only services");
-          await compose(project, ["pull", "--ignore-buildable", "--ignore-pull-failures"], { onLine, signal }, false);
+        // Builds are heavy: limit how many run at once on one server.
+        const limit = Math.max(1, Number(getSetting<number>("max_parallel_builds_per_server", 2)) || 2);
+        const release = buildable.length ? await buildSlots.acquire(serverId, limit, signal, (n) => log.info(`Waiting for a build slot on ${server.name} (${n} build(s) running)`)) : null;
+        try {
+          if (buildable.length) {
+            // Base images are refreshed only on an explicit redeploy: on a regular deploy a moved upstream
+            // tag (node:24-alpine, golang:…) would otherwise cold-rebuild and restart every service.
+            const buildArgs = dep.mode === "redeploy" ? ["build", "--pull"] : ["build"];
+            log.info(`docker compose ${buildArgs.join(" ")} (${buildable.map(([n]) => n).join(", ")}) — unchanged layers come from cache`);
+            await compose(project, buildArgs, { onLine, signal }, false);
+          } else {
+            log.info("No services with a build section");
+          }
+          if (buildable.length < Object.keys(services).length) {
+            log.info("Pulling images for image-only services");
+            await compose(project, ["pull", "--ignore-buildable", "--ignore-pull-failures"], { onLine, signal }, false);
+          }
+        } finally {
+          release?.();
         }
       });
       imageTags = await step("tag", async () => {
         const tags: Record<string, string> = {};
         const tag = shortSha(sha);
+        const docker = dockerOf(serverId);
         const current = await docker.listContainers({ all: true, filters: { label: [`${COMPOSE_PROJECT_LABEL}=${project.slug}`] } });
         const changed: string[] = [];
         for (const [name, svc] of buildable) {
@@ -183,7 +218,7 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
             runningFp.set(c.ImageID, await docker.getImage(c.ImageID).inspect().then(imageFingerprint, () => null));
           }
           const keep = reusableRef(current, name, (id) => runningFp.get(id) === built, `${repo}:`);
-          if (keep && (await imageExists(keep))) {
+          if (keep && (await imageExists(serverId, keep))) {
             tags[name] = keep;
             log.info(`Unchanged ${name}: keeping ${keep} (container is not restarted)`);
             continue;
@@ -203,11 +238,11 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     ].filter((s) => services[s]);
     const proxyNetwork = projectProxyNetwork(project.slug);
     if (domainServices.length) {
-      // The project's own network to Caddy (created here on first use; the override declares it external).
-      const { caddyError } = await ensureProjectProxyNetwork(project.slug);
+      // The project's own network to its server's Caddy (created here on first use; the override declares it external).
+      const { caddyError } = await ensureProjectProxyNetwork(serverId, project.slug);
       if (caddyError) log.line(`${caddyError}. Its domains will not be reachable until Caddy is connected.`, "err");
     }
-    writeOverride(
+    await writeOverride(
       project,
       imageTags,
       domainServices.map((s) => ({ service: s, alias: proxyAlias(project.slug, s), networks: Object.keys(services[s]!.networks ?? {}) })),
@@ -219,7 +254,7 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     update(dep.id, { status: "deploying" });
     log.status("deploying");
     await step("up", () =>
-      compose(project, ["up", "-d", "--remove-orphans", "--no-build"], { onLine, signal }).finally(invalidateContainerCache),
+      compose(project, ["up", "-d", "--remove-orphans", "--no-build"], { onLine, signal }).finally(refreshContainers),
     );
 
     // 6. Health
@@ -232,14 +267,18 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     const failedStep = err instanceof StepError ? err.step : null;
     const cancelled = signal.aborted;
     const status = cancelled ? "cancelled" : "failed";
-    log.line(`${cancelled ? "Cancelled" : "Failed"}${failedStep ? ` at step "${failedStep}"` : ""}: ${(err as Error).message}`, "err");
+    const message = (err as Error).message;
+    if (!cancelled && /Lost connection to the server|Server offline|Connection lost/i.test(message)) {
+      log.line(`Lost the connection to the server during "${failedStep ?? "deploy"}". What already ran on the server keeps running.`, "err");
+    }
+    log.line(`${cancelled ? "Cancelled" : "Failed"}${failedStep ? ` at step "${failedStep}"` : ""}: ${message}`, "err");
     if (!cancelled && failedStep && ["fetch", "env", "build", "tag"].includes(failedStep)) {
       log.info("Running containers were not changed.");
     }
     update(dep.id, { status, failedStep, finishedAt: new Date() });
     log.status(status, failedStep);
   } finally {
-    invalidateContainerCache();
+    refreshContainers();
   }
 }
 
@@ -254,6 +293,7 @@ async function waitHealthy(project: ProjectRow, services: Record<string, Compose
     .filter(([, s]) => (s.deploy?.replicas ?? 1) > 0)
     .map(([n]) => n);
   let lastReport = "";
+  const docker = dockerOf(project.serverId);
 
   while (true) {
     if (signal.aborted) throw new Error("Cancelled");
@@ -306,7 +346,7 @@ async function waitHealthy(project: ProjectRow, services: Record<string, Compose
     }
 
     if (failure) {
-      const tail = await containerLogTail(failure.id, 30).catch(() => []);
+      const tail = await containerLogTail(project.serverId, failure.id, 30).catch(() => []);
       if (tail.length) {
         log.info(`Last log lines of the failing container:`);
         for (const l of tail) log.line(l, "err");

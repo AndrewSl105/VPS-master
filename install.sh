@@ -13,6 +13,9 @@
 #   --update             Update an existing install
 #   --reset-2fa          Turn off two-factor login (locked out of your authenticator)
 #   --reset-password     Print a new random admin password (signs out all sessions)
+#   --restore <file>     Restore panel.db + .env.panel from an encrypted panel backup (asks for the backup key)
+#   --restore-latest     Same, from the newest backup in S3 (env: S3_ENDPOINT S3_BUCKET AWS_ACCESS_KEY_ID
+#                        AWS_SECRET_ACCESS_KEY, optional S3_REGION S3_PREFIX S3_PATH_STYLE)
 #   -y, --yes            Non-interactive; fail instead of prompting
 set -Eeuo pipefail
 
@@ -20,7 +23,7 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA_DIR=/var/lib/panel
 ENV_FILE="$DATA_DIR/.env.panel"
 
-DOMAIN="" EMAIL="" HTTP_PORT_ARG="" HTTPS_PORT_ARG="" UPDATE=0 YES=0
+DOMAIN="" EMAIL="" HTTP_PORT_ARG="" HTTPS_PORT_ARG="" UPDATE=0 YES=0 RESTORE_FILE="" RESTORE_LATEST=0
 
 c_bold=$'\e[1m' c_red=$'\e[31m' c_yel=$'\e[33m' c_grn=$'\e[32m' c_off=$'\e[0m'
 info() { printf '%s==>%s %s\n' "$c_bold" "$c_off" "$*"; }
@@ -36,6 +39,8 @@ while [[ $# -gt 0 ]]; do
     --http-port) HTTP_PORT_ARG="${2:-}"; shift 2 ;;
     --https-port) HTTPS_PORT_ARG="${2:-}"; shift 2 ;;
     --update) UPDATE=1; shift ;;
+    --restore) RESTORE_FILE="${2:-}"; [[ -f "$RESTORE_FILE" ]] || die "Backup file not found: $RESTORE_FILE"; RESTORE_FILE="$(cd "$(dirname "$RESTORE_FILE")" && pwd)/$(basename "$RESTORE_FILE")"; shift 2 ;;
+    --restore-latest) RESTORE_LATEST=1; shift ;;
     --reset-2fa) [[ $EUID -eq 0 ]] || die "Run as root"; exec docker exec panel node dist/cli.js reset-2fa ;;
     --reset-password) [[ $EUID -eq 0 ]] || die "Run as root"; exec docker exec panel node dist/cli.js reset-password ;;
     -y|--yes) YES=1; shift ;;
@@ -51,28 +56,8 @@ EMAIL_RE='^[^@[:space:]|]+@[^@[:space:]|]+\.[^@[:space:]|]+$'
 PORT_RE='^[0-9]{1,5}$'
 
 # ── Docker ────────────────────────────────────────────────────────────────
-install_docker() {
-  info "Installing Docker Engine + compose plugin (official apt repo)"
-  . /etc/os-release
-  [[ "${ID:-}" == "ubuntu" ]] || warn "Not Ubuntu (${ID:-unknown}); trying the Ubuntu repo anyway"
-  apt-get update -qq
-  apt-get install -y -qq ca-certificates curl
-  install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-  chmod a+r /etc/apt/keyrings/docker.asc
-  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${UBUNTU_CODENAME:-$VERSION_CODENAME} stable" \
-    > /etc/apt/sources.list.d/docker.list
-  apt-get update -qq
-  apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-  systemctl enable --now docker
-}
-
-if ! command -v docker >/dev/null 2>&1; then
-  install_docker
-elif ! docker compose version >/dev/null 2>&1; then
-  info "Installing docker compose plugin"
-  apt-get update -qq && apt-get install -y -qq docker-compose-plugin
-fi
+# Same script the panel runs on servers it adds (Docker Engine + compose plugin, idempotent).
+sh "$REPO_DIR/scripts/node-bootstrap.sh" || die "Docker installation failed"
 docker info >/dev/null 2>&1 || die "Docker daemon is not running"
 info "Docker $(docker version --format '{{.Server.Version}}'), $(docker compose version --short 2>/dev/null || echo compose)"
 
@@ -173,6 +158,31 @@ fi
 
 info "Building panel image (first build takes a few minutes)"
 compose build panel
+
+# ── Restore from a panel backup (panel stopped while panel.db is replaced) ──
+if [[ -n "$RESTORE_FILE" || $RESTORE_LATEST -eq 1 ]]; then
+  info "Restoring the panel from a backup. You need the backup key (AGE-SECRET-KEY-1…): without it the backup can't be decrypted."
+  compose stop panel >/dev/null 2>&1 || true
+  image="panel:$(get_env PANEL_VERSION)"
+  run_args=(--rm -v "$DATA_DIR:$DATA_DIR" --entrypoint node)
+  [[ -t 0 ]] && run_args+=(-it)
+  [[ -n "${PANEL_BACKUP_KEY:-}" ]] && run_args+=(-e PANEL_BACKUP_KEY)
+  if [[ -n "$RESTORE_FILE" ]]; then
+    run_args+=(-v "$RESTORE_FILE:/restore/backup.tar.gz.age:ro")
+    restore_args=(--file /restore/backup.tar.gz.age)
+  else
+    for v in S3_ENDPOINT S3_BUCKET S3_REGION S3_PREFIX S3_PATH_STYLE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+      [[ -n "${!v:-}" ]] && run_args+=(-e "$v")
+    done
+    restore_args=(--latest)
+  fi
+  docker run "${run_args[@]}" "$image" dist/restore.js "${restore_args[@]}" --data-dir "$DATA_DIR" || die "Restore failed; the previous files are untouched"
+  # The restored .env.panel comes from the old install: keep this install's version.
+  set_env PANEL_VERSION "$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
+  DOMAIN="$(get_env PANEL_DOMAIN)"
+  HTTPS_PORT="$(get_env HTTPS_PORT)"; HTTPS_PORT="${HTTPS_PORT:-443}"
+  info "Restored. Starting the panel with the restored data."
+fi
 info "Starting stack"
 compose up -d --remove-orphans
 

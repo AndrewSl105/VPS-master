@@ -3,6 +3,7 @@ import { lazyNamed } from "../../lib/lazy";
 import { Link } from "react-router";
 import type { ContainerAction, ContainerDto } from "@panel/shared";
 import { useContainerAction, useGeneralSettings } from "../../api/hooks";
+import { useServerId } from "../../api/server-scope";
 import { cn } from "../../lib/cn";
 import { formatBytes } from "../../lib/format";
 import { Badge, type BadgeTone } from "../../ui/Badge";
@@ -67,6 +68,7 @@ const DESTRUCTIVE: ContainerAction[] = ["stop", "kill", "remove"];
 export function ContainerTable({ containers, showProject }: { containers: ContainerDto[]; showProject?: boolean }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [panel, setPanel] = useState<Panel>(null);
+  const serverId = useServerId();
   const [pending, setPending] = useState<Pending>(null);
   const act = useContainerAction();
   const settings = useGeneralSettings();
@@ -279,7 +281,7 @@ export function ContainerTable({ containers, showProject }: { containers: Contai
         {panel?.kind === "inspect" && <InspectPanel containerId={panel.c.id} />}
         {panel?.kind === "terminal" && (
           <Suspense fallback={<div className="p-5 font-mono text-xs text-muted">Loading terminal…</div>}>
-            <TerminalPanel target={{ kind: "container", containerId: panel.c.id }} />
+            <TerminalPanel target={{ kind: "container", containerId: panel.c.id, serverId }} />
           </Suspense>
         )}
       </Drawer>

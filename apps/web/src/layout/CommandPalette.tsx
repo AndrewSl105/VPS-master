@@ -6,6 +6,8 @@ import { api } from "../api/client";
 import { useDeploy, useOverview, useProjectAction } from "../api/hooks";
 import { Icon } from "../ui/Icon";
 import { useToast } from "../ui/Toast";
+import { useServers } from "../api/servers";
+import { useCurrentServer } from "../lib/current-server";
 import { ALL_NAV_ITEMS } from "./nav";
 
 const itemClass =
@@ -20,9 +22,13 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const deploy = useDeploy();
   const action = useProjectAction();
   const projects = data?.projects ?? [];
+  const servers = useServers();
+  const cur = useCurrentServer();
+  const sv = `/servers/${encodeURIComponent(cur.id)}`;
+  // Containers of the server picked in the sidebar.
   const containers = useQuery({
-    queryKey: ["containers", "all"],
-    queryFn: () => api<ContainerDto[]>("/containers"),
+    queryKey: ["containers", cur.id, "all"],
+    queryFn: () => api<ContainerDto[]>(`${sv}/containers`),
     enabled: open,
     staleTime: 10_000,
   });
@@ -136,10 +142,30 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 key={c.id}
                 value={`container ${c.name} ${c.service ?? ""} ${c.composeProject ?? ""}`}
                 className={itemClass}
-                onSelect={() => run(() => navigate(c.project ? `/projects/${c.project.slug}/containers` : `/containers?q=${encodeURIComponent(c.name)}`))}
+                onSelect={() => run(() => navigate(c.project ? `/projects/${c.project.slug}/containers` : `${sv}/containers?q=${encodeURIComponent(c.name)}`))}
               >
                 <Icon name="box" /> <span className="font-mono">{c.name}</span>
                 <span className="ml-auto text-xs text-muted">{c.state}</span>
+              </Command.Item>
+            ))}
+          </Command.Group>
+        )}
+        {!!servers.data?.length && (
+          <Command.Group heading="Servers" className={groupClass}>
+            {servers.data.map((s) => (
+              <Command.Item key={`go-${s.id}`} value={`server go ${s.name} ${s.publicIpv4 ?? ""}`} className={itemClass} onSelect={() => run(() => navigate(`/servers/${s.id}`))}>
+                <Icon name="server" /> Go to server {s.name}
+                <span className="ml-auto text-xs text-muted">{s.status}</span>
+              </Command.Item>
+            ))}
+            {servers.data.map((s) => (
+              <Command.Item
+                key={`sh-${s.id}`}
+                value={`server shell terminal ssh ${s.name}`}
+                className={itemClass}
+                onSelect={() => run(() => navigate(`/servers/${s.id}/terminal`))}
+              >
+                <Icon name="terminal" /> Shell on server {s.name}
               </Command.Item>
             ))}
           </Command.Group>
@@ -164,6 +190,9 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
         <Command.Group heading="Create" className={groupClass}>
           <Command.Item value="new project create" className={itemClass} onSelect={() => run(() => navigate("/projects/new"))}>
             <Icon name="plus" /> New project
+          </Command.Item>
+          <Command.Item value="add server new create ssh" className={itemClass} onSelect={() => run(() => navigate("/servers/new"))}>
+            <Icon name="server" /> Add server
           </Command.Item>
         </Command.Group>
         <Command.Group heading="Go to" className={groupClass}>

@@ -1,3 +1,4 @@
+import { useServers } from "../../api/servers";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import {
@@ -128,13 +129,16 @@ function RepoStep({ onCreated }: { onCreated: (p: ProjectDto) => void }) {
   const [nameTouched, setNameTouched] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const create = useCreateProject();
+  const servers = useServers();
+  const ready = (servers.data ?? []).filter((x) => x.transport === "local" || (!!x.dockerVersion && x.status !== "onboarding"));
+  const [serverId, setServerId] = useState("local");
 
   const repoName = /([^/:]+?)(?:\.git)?\/?$/.exec(repoUrl.trim())?.[1] ?? "";
   const effectiveName = nameTouched ? name : repoName;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const parsed = createProjectSchema.safeParse({ name: effectiveName, repoUrl, branch, authType });
+    const parsed = createProjectSchema.safeParse({ name: effectiveName, repoUrl, branch, authType, serverId });
     if (!parsed.success) {
       setErrors(Object.fromEntries(parsed.error.issues.map((i) => [String(i.path[0]), i.message])));
       return;
@@ -232,6 +236,25 @@ function RepoStep({ onCreated }: { onCreated: (p: ProjectDto) => void }) {
           )}
         </Field>
       </div>
+
+      {ready.length > 1 && (
+        <Field label="Server" hint="Where the project is built and runs. Offline servers can't be picked.">
+          {(p) => (
+            <select
+              {...p}
+              className="h-10 w-full rounded-xs border-[1.5px] border-line-soft bg-bg px-3 text-sm focus:border-accent focus:outline-none"
+              value={serverId}
+              onChange={(e) => setServerId(e.target.value)}
+            >
+              {ready.map((x) => (
+                <option key={x.id} value={x.id} disabled={x.status !== "online"}>
+                  {x.name} {x.transport === "local" ? "(this server)" : `(${x.publicIpv4 ?? x.host})`} {x.status === "online" ? "● online" : `○ ${x.status}`}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+      )}
 
       {errors.form && (
         <Callout tone="warn">

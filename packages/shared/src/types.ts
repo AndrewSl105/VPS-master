@@ -18,13 +18,16 @@ export interface MeResponse {
 
 // ───────────── Projects & deployments ─────────────
 
-export type ProjectHealth = "live" | "building" | "failed" | "partial" | "stopped" | "new";
+/** "unknown": the project's server can't be reached right now. */
+export type ProjectHealth = "live" | "building" | "failed" | "partial" | "stopped" | "new" | "unknown";
 
 export type DeploymentStatus = "queued" | "building" | "deploying" | "live" | "failed" | "cancelled";
-export type DeploymentTrigger = "manual" | "webhook" | "rollback" | "env_change";
-export type DeployStep = "fetch" | "env" | "build" | "tag" | "up" | "healthcheck";
+/** "restore": the server was rebuilt from scratch and the project is brought back (phase 9.4). */
+export type DeploymentTrigger = "manual" | "webhook" | "rollback" | "env_change" | "restore";
+/** "sync" only on remote servers: the commit's files are copied to the node. */
+export type DeployStep = "fetch" | "sync" | "env" | "build" | "tag" | "up" | "healthcheck";
 
-export const DEPLOY_STEPS: DeployStep[] = ["fetch", "env", "build", "tag", "up", "healthcheck"];
+export const DEPLOY_STEPS: DeployStep[] = ["fetch", "sync", "env", "build", "tag", "up", "healthcheck"];
 export const ACTIVE_DEPLOY_STATUSES: DeploymentStatus[] = ["queued", "building", "deploying"];
 
 export interface DeploymentDto {
@@ -34,7 +37,8 @@ export interface DeploymentDto {
   commitMessage: string | null;
   commitAuthor: string | null;
   trigger: DeploymentTrigger;
-  mode: "latest" | "redeploy" | "rollback";
+  /** restore: the commit and env of a live deployment, rebuilt (its images are gone with the server). */
+  mode: "latest" | "redeploy" | "rollback" | "restore";
   status: DeploymentStatus;
   failedStep: DeployStep | null;
   rollbackOfId: string | null;
@@ -71,6 +75,8 @@ export interface ProjectSummary {
 }
 
 export interface ProjectDto extends ProjectSummary {
+  /** Server the project runs on ("local" = the panel's own machine). */
+  serverId: string;
   repoUrl: string;
   repoWebUrl: string | null;
   composePath: string;
@@ -385,6 +391,8 @@ export interface CleanupPlan {
 
 export interface CleanupRunDto {
   id: string;
+  /** Server the cleanup ran on. */
+  serverId: string;
   trigger: "schedule" | "manual" | "post_deploy";
   dryRun: boolean;
   startedAt: string;
@@ -490,9 +498,11 @@ export interface ApiTokenDto {
 }
 
 export interface AlertDto {
-  kind: "disk" | "ram" | "domain_down" | "cert_expiring" | "domain_dns";
+  kind: "disk" | "ram" | "domain_down" | "cert_expiring" | "domain_dns" | "server_offline";
   /** Hostname for domain alerts. */
   subject: string | null;
+  /** Server the alert is about (host and server alerts); null for domain alerts. */
+  serverId: string | null;
   value: number;
   message: string;
 }

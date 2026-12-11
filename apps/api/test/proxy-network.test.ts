@@ -1,5 +1,6 @@
 import fs from "node:fs";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { runMigrations } from "../src/db/client";
 import { composeLocation, writeOverride } from "../src/modules/deploy/compose";
 import { isProxyNetwork, projectProxyNetwork, proxyAlias } from "../src/modules/domains/caddy";
 
@@ -23,13 +24,14 @@ describe("projectProxyNetwork", () => {
 });
 
 describe("writeOverride", () => {
-  const p = { slug: "radar-staging", rootDir: ".", composePath: "docker-compose.yml" };
+  beforeAll(() => runMigrations());
+  const p = { slug: "radar-staging", serverId: "local", rootDir: ".", composePath: "docker-compose.yml" };
   const read = () => JSON.parse(fs.readFileSync(composeLocation(p).override, "utf8"));
 
-  it("attaches proxied services to the project's network only, keeping their own networks", () => {
+  it("attaches proxied services to the project's network only, keeping their own networks", async () => {
     fs.mkdirSync(composeLocation(p).projectDir, { recursive: true });
     const net = projectProxyNetwork(p.slug);
-    writeOverride(
+    await writeOverride(
       p,
       { be: "radar-staging-be:abc1234" },
       [
@@ -49,12 +51,12 @@ describe("writeOverride", () => {
     expect(JSON.stringify(doc)).not.toContain('"panel_proxy"');
   });
 
-  it("declares no network without proxied services", () => {
-    writeOverride(p, { be: "radar-staging-be:abc1234" });
+  it("declares no network without proxied services", async () => {
+    await writeOverride(p, { be: "radar-staging-be:abc1234" });
     expect(read().networks).toBeUndefined();
   });
 
-  it("refuses proxied services without a network", () => {
-    expect(() => writeOverride(p, {}, [{ service: "fe", alias: "x", networks: [] }])).toThrow(/proxy network/);
+  it("refuses proxied services without a network", async () => {
+    await expect(writeOverride(p, {}, [{ service: "fe", alias: "x", networks: [] }])).rejects.toThrow(/proxy network/);
   });
 });

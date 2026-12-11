@@ -12,7 +12,94 @@
 - **No base-image pull on regular deploys.** `compose build` runs without `--pull`, so a moved upstream tag (`node:24-alpine`, `golang:…`) no longer cold-rebuilds every service; unchanged services come straight from the layer cache. **Redeploy** still builds with `--pull` to pick up base-image updates.
 - Snapshot cleanup keeps every tag a kept deployment still points to (a deployment can now reference an older commit's tag), so rollback keeps working.
 
-## Unreleased — Readable logs
+## Unreleased — Backups
+
+**Principle: the panel only orchestrates.** Project data (volumes, databases, ./data) never passes through the panel and is never stored on it: backups and restores run on the project's server, where restic writes straight to S3. The panel backs up only its own state, encrypted with the backup key.
+
+- **Settings → Backups**: S3-compatible storage (AWS S3, R2, B2, Wasabi, MinIO…; endpoint, region, path-style), with a test that writes, reads back and deletes an object.
+- **Backup key** (age): shown **once**, the panel keeps only the public key. Without the key the panel backups **cannot be restored** — the page says so and asks you to confirm you saved it.
+- **Panel backups**: panel.db (snapshot via `VACUUM INTO`) + .env.panel → tar.gz → age → streamed to S3 (multipart, one part in memory), on a schedule, keeping the newest N; download the encrypted archive from the page.
+- **Restore the panel**: `install.sh --restore <file>` or `install.sh --restore-latest` (S3 from env): stops the panel, asks for the backup key, restores (old files kept as *.pre-restore-*), starts it again.
+- **Project → Backups**: choose volumes, project files (./data, uploads…) and PostgreSQL services; schedule; keep daily/weekly/monthly. Each run starts a throwaway `restic` container **on the project's server**: incremental, encrypted, then `forget --prune` by the policy and `restic check`. Postgres is dumped with `pg_dumpall` next to the database (never copied as live files).
+- **Restore a snapshot** on the server: volumes (containers stopped, volume replaced), project files, or a Postgres dump through `psql`; sudo mode and the project name to confirm. Runs and logs (secrets masked) on both pages.
+- Built-in S3 client: SigV4 verified against AWS's official test vectors, streaming multipart uploads, retries with backoff. Tests: an in-process S3 that checks signatures, restic orchestration on a recording node (no secrets in command lines, nothing read on the panel), panel backup/restore round trips including `restore.js`; `pnpm test:integration` runs against real MinIO and Docker.
+- **The backup key alone recovers everything**: project backups need the key, and the restic password is also stored in S3 encrypted for it (`<prefix>/restic/password.age`; `age -d -i key.txt password.age`).
+- Restores check on the panel that the snapshot belongs to the project and holds the requested target, and that the target belongs to the project; runs interrupted by a restart are marked failed; leftover dump volumes are cleaned up.
+- Migration `0007` (`backup_policies`, `backup_runs`).
+
+## Unreleased — Rebuild a server from scratch
+
+A server was reinstalled (or its disk died)? **Server → Settings → Rebuild server** brings it back:
+
+- Accept its new SSH host key first (the panel refuses to connect until you do), then rebuild **with the password** (setup runs again over SSH and reinstalls the panel's existing key) or **with the agent command** (one-time command; the rebuild continues when the agent connects).
+- Docker and the node stack are installed again; then **every project of the server is redeployed** at the commit of its last live deploy **with that deploy's exact env** (new deploy mode "restore", shown as "Server rebuild": built again, since the old images are gone). Projects that never went live are listed as skipped.
+- Their domains go back to "waiting for DNS", are re-checked every minute and get new certificates by themselves.
+- Volumes and untracked files (`./data`) come back empty: the rebuild says so before it starts. Restoring them from backups comes with the Backups feature.
+- New setup step "Projects"; audit `server.reprovision`; migration `0006` (`servers.reprovision_at`).
+
+## 0.12.0 — Agent
+
+Servers can now be connected through **panel-agent**, a small Go service on the server that connects *out* to the
+panel: servers behind NAT or with SSH closed, live metrics pushed every 5 s, automatic reconnects.
+
+- **Add server → Agent command**: a one-time command (valid 1 h) to run as root on the server. It installs Docker, the node stack and the agent (binary checked against SHA256SUMS), enrolls it and starts it as a systemd service. The page waits and opens the server once it's connected. MCP: `create_server_join_token`.
+- **"IP and password" can end with the agent** (setup step "Agent"); the panel's SSH key stays as a fallback.
+- **Switch SSH ↔ agent** in a server's settings, without restarting projects (same containers, files and Caddy).
+- **Security**: the panel keeps only the agent's public key; every connection signs a fresh nonce (ed25519); join tokens are one-time and stored hashed. The agent runs only allowlisted commands (`docker`, `tar`, `cat`, `df`, `ss`, `ip`, `ufw`, fixed scripts, `systemctl … docker`), touches files only in `/var/lib/panel-node` and `/etc/panel-node` (symlink-safe, safe tar extraction), and listens on no port.
+- **Docker down ≠ server down**: with the agent, a server stays online when Docker stops; the server page says so and offers **Restart Docker** (also for SSH servers; MCP `server_action restart_docker`).
+- **Agent updates**: the server card shows the agent version and "update available"; **Update agent** downloads the new binary, verifies its checksum and swaps it atomically; systemd rolls back to the previous binary if the new one keeps failing. MCP `server_action update_agent`.
+- **One protocol definition** (`proto/agent-protocol.schema.json`) generates the TypeScript and Go types (`pnpm proto:gen`; `pnpm check` fails when they're stale); binary frames are checked against shared fixtures by both languages.
+- Tests: the real Go agent against the panel (enroll, forged signature refused, RPC, flow control with 3 MB through a 1 MB window, cancellation, file roots on both sides, deploy sync through the agent, Docker socket, PTY, Docker down, idle RSS < 25 MB, reconnect); Go `go test -race` for framing, flow control, allowlist, process-group kill, file roots, tar safety, self-update checksums.
+- The Docker image builds the agent in a Go stage and serves it at `/node/agent/<version>/…` and `/node/install.sh`.
+
+## 0.11.0 — Multiple servers (SSH)
+
+Deploy to more servers than the one the panel runs on: add a server by IP and root password, and the panel sets it up and
+connects over SSH. Phases 1–4 below make up this release; the agent transport (servers behind NAT) follows in 0.12.
+
+### Multi-server, phase 4: MCP, server switcher, docs
+
+- **MCP**: new `list_servers`, `get_server` (read) and `server_action` (`check` / `sync_proxy` / `rekey`, admin). `list_containers`, `get_container_logs`, `container_action`, `get_server_status`, `cleanup_dry_run` and `run_cleanup` take an optional `server`; with several servers it's required and the error lists them. `list_projects` / `get_project` show the server; `check_domain_dns` tells which panel server the records point to. No MCP tool accepts a server password.
+- **Server switcher** in the sidebar: Containers, Images, Volumes, Networks, Disk, Metrics, Cleanup and Terminal act on the picked server (URL `/servers/:id/…`, remembered in the browser). Servers got Metrics and Cleanup tabs.
+- Projects show their server (badge) and a banner when it's unreachable; Overview lists servers; the top bar shows offline servers and changed host keys; the command palette has "Go to server", "Shell on server" and "Add server".
+- README "Servers" section, `docs/MULTI_SERVER.md` (transports, what is stored where, backups, moving the panel).
+- **Deprecated**: `/api/containers`, `/api/images`, `/api/volumes`, `/api/networks`, `/api/system/*`, `/api/security/exposure` (use `/api/servers/:serverId/…`); removed after 0.12. Old UI URLs (`/containers`, `/metrics`, `/cleanup` …) redirect to the local server's pages.
+
+### Multi-server, phase 3: deploying to added servers
+
+- **New project → Server**: projects can be created on any set-up server (the picker appears once there is more than one).
+- **Deploys to remote servers**: git still runs on the panel (keys and tokens never reach a server, in a bare cache at `/var/lib/panel/git/<slug>`); a new **"Copy to server"** step streams the commit (`git archive`) into `/var/lib/panel-node/projects/<slug>/repo`. Files the previous deploy put there and that git no longer has are removed; **everything git doesn't track (./data, uploads…) is left alone**, across deploys and rollbacks. Then build, tag, up and the health check run on that server. Repositories with git submodules or Git LFS are refused with an explanation (not supported on remote servers yet).
+- Cancelling a deploy stops `docker compose build` on the server (the whole process group). A dropped connection fails the deploy at the current step with "Lost the connection to the server"; what already runs keeps running.
+- At most 2 image builds run at once per server (setting `max_parallel_builds_per_server`); further deploys wait for a slot.
+- Domains on remote servers: Caddy config per server, DNS must point to that server's public IP ("points to server X" when it points to another server of the panel), certificate and availability checks go to that server.
+- **Alert "Server … is offline"** after 2 minutes; projects on an unreachable server show "Server unreachable" instead of breaking the list.
+- Metrics, disk/RAM alerts and cleanup were already per server since phase 1/2.
+- Projects on a server that is gone for good can still be deleted from the panel (cleanup on the server is best effort and reported), so the server can then be removed. Disk/RAM alerts name the server they are about.
+
+### Multi-server, phase 2: SSH servers
+
+- **Add a server with its IP and root password** (Servers → Add server). The wizard shows the server's SSH host key fingerprint and waits for you to confirm it before any credentials are sent. The panel then installs its own SSH key, Docker + compose (`scripts/node-bootstrap.sh`, now shared with `install.sh`), the node stack (Caddy, admin socket at `/run/panel-node/caddy/admin.sock`) and detects public IPs, with a live step log. Ubuntu 22.04/24.04 and Debian 12 are supported ("try anyway" for others); busy ports 80/443 stop setup unless you continue without domains. Users other than root need passwordless sudo.
+- **The password is never stored**: it lives in memory until the panel's key works and is masked in every log line. Tests check the database file, the audit log and the onboarding log for it.
+- **Host key pinning**: a changed host key blocks the connection (status "Host key changed"); accept the new key in the server's settings (sudo mode) after comparing fingerprints.
+- **SSH transport**: persistent connection with keepalive and backoff reconnects; commands run with a clean environment and shell-quoted arguments; cancelling a command kills its whole process group on the server; Docker and the Caddy admin API are reached through local socket proxies, so container logs, exec, stats and events work exactly as locally.
+- **Servers pages**: list with status, CPU/RAM/disk sparklines and project counts; per server: Overview (metrics, facts), Containers, Images, Volumes, Networks, Disk, Terminal (SSH shell), Settings (rename, public IPs, check now, rotate key, accept new host key, remove: detach or stop and delete). Failed setups can be retried from the failed step.
+- Container logs/terminal/inspect, Docker pages and the project tabs now act on the server they belong to.
+- Deploying projects to added servers comes in the next phase.
+
+### Multi-server, phase 1: node abstraction (no behaviour change)
+
+Groundwork for deploying to several servers (see `docs/MULTI_SERVER.md`). The machine the panel runs on becomes the server `local`; everything keeps working exactly as before.
+
+- **Servers in the database** (migration `0005_servers`): `servers` and `server_join_tokens` tables; `projects.server_id` (every existing project → `local`); `server_id` on `host_metrics` / `container_metrics` (history copied to `local`), `alerts` (+ new kind `server_offline`), `cleanup_policies` (server-level policy slot), `cleanup_runs`.
+- Migrations now run with foreign key enforcement off and a `foreign_key_check` afterwards, so table rebuilds can never cascade-delete deployments, domains or env vars.
+- **`apps/api/src/nodes/`**: `NodeTransport` interface (exec with a clean env, fs limited to the node's project directories, sockets, PTY, raw host stats, allowlisted host files), `LocalTransport` (the previous behaviour) and the node registry (`nodes.get/docker/forProject/status`, 30 s health check). The ssh and agent transports come in later phases.
+- The Docker singleton is gone: every module asks for the Docker client of a server; the container list cache, host sampler, container stats, metrics, disk/RAM alerts, Caddy sync (per-node config; the panel's domain only on the panel's node), certificate checks, DNS expectations, cleanup and the server shell are all per server.
+- Docker API routes are also available as `/api/servers/:serverId/containers|images|volumes|networks|system/…`. The old `/api/containers` … paths stay as aliases for `local` (deprecated, removed after one minor version). Metrics, cleanup, container WebSockets and the server shell accept `?server=` (default `local`).
+- Host metric parsers (`/proc/stat`, `meminfo`, `loadavg`, `net/dev`, statfs/df) moved to `packages/shared/src/host-stats.ts` as pure functions with tests.
+- Deploy logs start with `Server: <name> (<transport>)`.
+- Fix: ids (ULID) created within the same millisecond now sort in creation order (the audit log could show two same-millisecond entries in the wrong order).
+
+### Readable logs
 
 - **Project → Logs redesigned**: a dark log viewer that explains what's happening. Requests-per-minute histogram for the last 30 min (stacked 2xx/3xx/4xx/5xx, median response time, click a bar to show that minute), status filter with live counts, search with filters (`status:>=400`, `status:5xx`, `path:/videos`, `ip:91.123.*`, `method:POST`, `level:warn`, `service:`, `-term`), table with status/method/path/size/duration/client, and a details panel with a plain-language explanation, local + UTC time, browser, client IP ("· you"), "Only this path", "Copy as curl" and the raw line.
 - Repeated identical requests collapse into one row ("×11 identical requests every ~2s — looks like page polling"); 5xx rows show the error the service logged; response size changes are noted.

@@ -17,8 +17,9 @@ import { HttpError } from "../../lib/errors";
 import { ulid } from "../../lib/ids";
 import { composeConfig } from "../deploy/compose";
 import { resolveAlertsFor } from "../metrics/store";
-import { attachServiceToProxy, syncCaddy } from "./caddy";
-import { checkDns } from "./dns";
+import { nodes } from "../../nodes/registry";
+import { attachServiceToProxy, syncAllCaddy, syncCaddy } from "./caddy";
+import { checkDns, serverIps } from "./dns";
 
 /**
  * Domain operations shared by the HTTP API and the MCP tools. Callers pass an `actor` that writes the
@@ -28,7 +29,7 @@ export type Actor = (action: string, meta: Record<string, unknown>, targetProjec
 
 type DomainRow = typeof domains.$inferSelect;
 type ProjectRow = typeof projects.$inferSelect;
-type Row = DomainRow & { projectName: string; projectSlug: string };
+type Row = DomainRow & { projectName: string; projectSlug: string; serverId: string };
 
 const iso = (d: Date | null | undefined) => d?.toISOString() ?? null;
 
@@ -69,11 +70,11 @@ export function toDomainDto(r: Row): DomainDto {
 
 export function domainRows(projectId?: string): Row[] {
   const q = db
-    .select({ d: domains, projectName: projects.name, projectSlug: projects.slug })
+    .select({ d: domains, projectName: projects.name, projectSlug: projects.slug, serverId: projects.serverId })
     .from(domains)
     .innerJoin(projects, eq(projects.id, domains.projectId))
     .orderBy(asc(domains.hostname));
-  return (projectId ? q.where(eq(domains.projectId, projectId)) : q).all().map((x) => ({ ...x.d, projectName: x.projectName, projectSlug: x.projectSlug }));
+  return (projectId ? q.where(eq(domains.projectId, projectId)) : q).all().map((x) => ({ ...x.d, projectName: x.projectName, projectSlug: x.projectSlug, serverId: x.serverId }));
 }
 
 export const listDomains = (projectId?: string) => domainRows(projectId).map(toDomainDto);
@@ -150,9 +151,11 @@ async function assertService(p: ProjectRow, service: string) {
  * Returns whether the Caddy config needs a sync.
  */
 export async function refreshDomainDns(r: DomainRow): Promise<{ dns: DnsCheckResult; changed: boolean }> {
-  const dns = await checkDns(r.hostname);
+  // DNS must point to the node the project runs on.
+  const expected = await serverIps(nodes.serverIdOf(r.projectId));
+  const dns = await checkDns(r.hostname, expected);
   let wwwOk = r.wwwDnsOk;
-  if (r.redirectWww) wwwOk = (await checkDns(`www.${r.hostname}`)).ok;
+  if (r.redirectWww) wwwOk = (await checkDns(`www.${r.hostname}`, expected)).ok;
   const patch: Partial<DomainRow> = { dnsCheckedAt: new Date(), dnsOk: dns.ok, dnsDetail: dns as unknown as Record<string, unknown>, wwwDnsOk: wwwOk };
   let changed = wwwOk !== r.wwwDnsOk;
   if (r.status === "pending_dns") {
@@ -187,9 +190,9 @@ export async function addDomain(p: ProjectRow, input: unknown, actor: Actor, log
       updatedAt: new Date(),
     })
     .run();
-  await attachServiceToProxy(p.slug, body.serviceName);
+  await attachServiceToProxy(p.serverId, p.slug, body.serviceName);
   const { dns, changed } = await refreshDomainDns(rowById(id));
-  const proxyError = changed ? await syncCaddy(log, true) : null;
+  const proxyError = changed ? await syncCaddy(p.serverId, log, true) : null;
   actor("domain.add", { hostname: body.hostname, service: body.serviceName, port: body.containerPort, ...optionMeta(body), dnsOk: dns.ok }, p.id);
   return { domain: toDomainDto(rowById(id)), dns, proxyError };
 }
@@ -210,11 +213,11 @@ export async function updateDomain(idOrHostname: string, input: unknown, actor: 
   if (body.redirectWww === false) patch.wwwDnsOk = false;
   db.update(domains).set(patch).where(eq(domains.id, cur.id)).run();
 
-  if (body.serviceName) await attachServiceToProxy(p.slug, body.serviceName);
+  if (body.serviceName) await attachServiceToProxy(p.serverId, p.slug, body.serviceName);
   const after = rowById(cur.id);
   if (after.status === "pending_dns" || (body.redirectWww && !after.wwwDnsOk)) await refreshDomainDns(after);
   if (after.status === "disabled") resolveAlertsFor(after.hostname);
-  const proxyError = await syncCaddy(log, true);
+  const proxyError = await syncCaddy(p.serverId, log, true);
   const { basicAuth: _secret, ...plain } = body;
   actor("domain.update", { hostname: cur.hostname, ...plain, ...optionMeta(body) }, cur.projectId);
   return { domain: toDomainDto(rowById(cur.id)), proxyError };
@@ -225,7 +228,7 @@ export async function removeDomain(idOrHostname: string, actor: Actor, log?: Fas
   if (!cur) throw new HttpError(404, "not_found", "Domain not found");
   db.delete(domains).where(eq(domains.id, cur.id)).run();
   resolveAlertsFor(cur.hostname);
-  const proxyError = await syncCaddy(log, true);
+  const proxyError = await syncCaddy(cur.serverId, log, true);
   actor("domain.remove", { hostname: cur.hostname }, cur.projectId);
   return { removed: cur.hostname, proxyError };
 }
@@ -237,13 +240,13 @@ export async function checkHostname(hostnameInput: string, log?: FastifyBaseLogg
   if (!existing) return { dns: await checkDns(hostname), domain: null, activated: false };
   const before = existing.status;
   const { dns, changed } = await refreshDomainDns(existing);
-  if (changed) await syncCaddy(log, true);
+  if (changed) await syncCaddy(existing.serverId, log, true);
   const after = rowById(existing.id);
   return { dns, domain: toDomainDto(after), activated: before === "pending_dns" && after.status === "active" };
 }
 
 export async function syncProxy(actor: Actor, log?: FastifyBaseLogger) {
-  const error = await syncCaddy(log, true);
+  const error = await syncAllCaddy(log, true);
   actor("proxy.sync", { ok: !error, error });
   return { ok: !error, error };
 }

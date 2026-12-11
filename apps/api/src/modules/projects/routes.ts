@@ -16,13 +16,14 @@ import { db } from "../../db/client";
 import { deployments, projects } from "../../db/schema";
 import { audit } from "../../lib/audit";
 import { decrypt, encrypt } from "../../lib/crypto";
-import { COMPOSE_PROJECT_LABEL, docker, invalidateContainerCache } from "../../lib/docker";
+import { COMPOSE_PROJECT_LABEL, dockerOf, invalidateContainerCache } from "../../lib/docker";
 import { HttpError } from "../../lib/errors";
 import { ulid } from "../../lib/ids";
-import { projectPaths } from "../../lib/paths";
+import { gitCacheDir, panelProjectPaths, projectPaths } from "../../lib/paths";
+import { isProvisioned, LOCAL_SERVER_ID, nodes } from "../../nodes/registry";
 import { compose, composeLocation, composeServiceNames } from "../deploy/compose";
 import { deployQueue } from "../deploy/queue";
-import { checkout, ensureRepo, fetchRef, fileExistsAt, generateDeployKey, gitAuth, lsRemote, randomSecret, revParse } from "../git/git";
+import { checkout, ensureBareRepo, ensureRepo, fetchRef, fileExistsAt, generateDeployKey, gitAuth, lsRemote, randomSecret, revParse } from "../git/git";
 import { removeProjectProxyNetwork, syncCaddy } from "../domains/caddy";
 import { getProject, projectDto, projectDtos } from "./service";
 
@@ -41,6 +42,8 @@ export async function projectRoutes(app: FastifyInstance) {
 
   app.post("/projects", async (req): Promise<ProjectDto> => {
     const body = createProjectSchema.parse(req.body);
+    const server = nodes.server(body.serverId ?? LOCAL_SERVER_ID);
+    if (!isProvisioned(server)) throw new HttpError(409, "server_not_ready", `Server "${server.name}" is not set up yet`);
     const slug = uniqueSlug(body.slug ?? slugify(body.name));
     if (slug.length > 40) throw new HttpError(400, "validation", "Slug too long");
     const id = ulid();
@@ -61,12 +64,13 @@ export async function projectRoutes(app: FastifyInstance) {
         composePath: body.composePath,
         rootDir: body.rootDir,
         authType: body.authType,
+        serverId: server.id,
         deployKeyPublic,
         deployKeyPrivateEnc,
         webhookSecretEnc: encrypt(randomSecret()),
       })
       .run();
-    audit(req, { action: "project.create", targetType: "project", targetId: id, meta: { name: body.name, slug } });
+    audit(req, { action: "project.create", targetType: "project", targetId: id, meta: { name: body.name, slug, server: server.name } });
     return projectDto(getProject(id));
   });
 
@@ -90,8 +94,12 @@ export async function projectRoutes(app: FastifyInstance) {
     try {
       const sha = await lsRemote(p.repoUrl, p.branch, auth.env);
       if (!sha) return { ok: false, message: `Branch "${p.branch}" not found in the repository` };
-      const { repo } = projectPaths(p.slug);
-      await ensureRepo(repo, p.repoUrl);
+      // Local: the working copy is the project directory. Remote: the panel's bare cache (no compose
+      // check there: the files reach the server only when deploying).
+      const remote = nodes.server(p.serverId).transport !== "local";
+      const repo = remote ? gitCacheDir(p.slug) : projectPaths(nodes.get(p.serverId), p.slug).repo;
+      if (remote) await ensureBareRepo(repo, p.repoUrl);
+      else await ensureRepo(repo, p.repoUrl);
       await fetchRef(repo, p.branch, { env: auth.env, timeoutMs: 5 * 60_000 });
       const head = await revParse(repo, "FETCH_HEAD");
       const composeRel = path.posix.join(p.rootDir, p.composePath);
@@ -100,7 +108,7 @@ export async function projectRoutes(app: FastifyInstance) {
         return { ok: false, commitSha: head, composeFound, message: `Connected, but ${composeRel} does not exist on ${p.branch}` };
       }
       let composeServices: string[] | undefined;
-      if (!deployQueue.isRunning(p.id)) {
+      if (!remote && !deployQueue.isRunning(p.id)) {
         await checkout(repo, head);
         composeServices = await composeServiceNames(p).catch(() => undefined);
       }
@@ -127,6 +135,7 @@ export async function projectRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>("/projects/:id/actions", async (req) => {
     const p = getProject(req.params.id);
     const { action } = projectActionSchema.parse(req.body);
+    const docker = dockerOf(p.serverId);
     const list = await docker.listContainers({ all: true, filters: { label: [`${COMPOSE_PROJECT_LABEL}=${p.slug}`] } });
     const results = await Promise.allSettled(
       list.map((c) => {
@@ -136,7 +145,7 @@ export async function projectRoutes(app: FastifyInstance) {
         return ctr.restart({ t: 10 });
       }),
     );
-    invalidateContainerCache();
+    invalidateContainerCache(p.serverId);
     const failed = results.filter((r) => r.status === "rejected").length;
     audit(req, { action: `project.${action}`, targetType: "project", targetId: p.id, meta: { containers: list.length, failed } });
     if (failed) throw new HttpError(500, "action_failed", `${failed} of ${list.length} containers failed to ${action}`);
@@ -170,46 +179,64 @@ export async function projectRoutes(app: FastifyInstance) {
       .all();
     for (const d of active) deployQueue.cancel(d.id);
 
-    const loc = composeLocation(p);
-    const downArgs = ["down", "--remove-orphans", "--timeout", "10"];
-    if (body.removeVolumes) downArgs.push("--volumes");
-    let downOk = false;
-    if (fs.existsSync(loc.composeFile)) {
-      downOk = await compose(p, downArgs, { timeoutMs: 5 * 60_000 })
-        .then(() => true)
-        .catch((err) => {
-          req.log.warn({ err }, "compose down failed; removing containers directly");
-          return false;
-        });
-    }
-    if (!downOk) {
-      const list = await docker.listContainers({ all: true, filters: { label: [`${COMPOSE_PROJECT_LABEL}=${p.slug}`] } });
-      await Promise.allSettled(list.map((c) => docker.getContainer(c.Id).remove({ force: true, v: body.removeVolumes })));
-      if (body.removeVolumes) {
-        const vols = await docker.listVolumes({ filters: { label: [`${COMPOSE_PROJECT_LABEL}=${p.slug}`] } });
-        await Promise.allSettled((vols.Volumes ?? []).map((v) => docker.getVolume(v.Name).remove()));
+    // Containers, images and files on the project's server. If that server is gone or unreachable, the
+    // project must still be deletable here (otherwise a dead server could never be removed either).
+    const server = nodes.server(p.serverId);
+    const warnings: string[] = [];
+    const cleanUpOnServer = async () => {
+      const node = nodes.get(p.serverId);
+      const docker = dockerOf(p.serverId);
+      const loc = composeLocation(p);
+      const downArgs = ["down", "--remove-orphans", "--timeout", "10"];
+      if (body.removeVolumes) downArgs.push("--volumes");
+      let downOk = false;
+      if (await node.fs.exists(loc.composeFile)) {
+        downOk = await compose(p, downArgs, { timeoutMs: 5 * 60_000 })
+          .then(() => true)
+          .catch((err) => {
+            req.log.warn({ err }, "compose down failed; removing containers directly");
+            return false;
+          });
+      }
+      if (!downOk) {
+        const list = await docker.listContainers({ all: true, filters: { label: [`${COMPOSE_PROJECT_LABEL}=${p.slug}`] } });
+        await Promise.allSettled(list.map((c) => docker.getContainer(c.Id).remove({ force: true, v: body.removeVolumes })));
+        if (body.removeVolumes) {
+          const vols = await docker.listVolumes({ filters: { label: [`${COMPOSE_PROJECT_LABEL}=${p.slug}`] } });
+          await Promise.allSettled((vols.Volumes ?? []).map((v) => docker.getVolume(v.Name).remove()));
+        }
+      }
+      if (body.removeImages) {
+        const images = await docker.listImages();
+        const prefix = `${p.slug}-`;
+        await Promise.allSettled(
+          images
+            .filter((i) => (i.RepoTags ?? []).some((t) => t.startsWith(prefix)))
+            .map((i) => docker.getImage(i.Id).remove({ force: true })),
+        );
+      }
+      await removeProjectProxyNetwork(p.serverId, p.slug);
+      await node.fs.rm(projectPaths(node, p.slug).base, { recursive: true }); // files on the node
+    };
+    if (server.transport === "local") await cleanUpOnServer();
+    else {
+      try {
+        await cleanUpOnServer();
+      } catch (err) {
+        warnings.push(`Could not clean up on server "${server.name}" (${(err as Error).message}). Its containers and files may still be there.`);
       }
     }
-    if (body.removeImages) {
-      const images = await docker.listImages();
-      const prefix = `${p.slug}-`;
-      await Promise.allSettled(
-        images
-          .filter((i) => (i.RepoTags ?? []).some((t) => t.startsWith(prefix)))
-          .map((i) => docker.getImage(i.Id).remove({ force: true })),
-      );
-    }
-    await removeProjectProxyNetwork(p.slug);
-    fs.rmSync(projectPaths(p.slug).base, { recursive: true, force: true });
+    fs.rmSync(panelProjectPaths(p.slug).base, { recursive: true, force: true }); // deploy logs on the panel
+    fs.rmSync(gitCacheDir(p.slug), { recursive: true, force: true }); // git cache of a remote project
     db.delete(projects).where(eq(projects.id, p.id)).run();
-    invalidateContainerCache();
-    await syncCaddy(req.log, true); // drop its domains from the proxy
+    invalidateContainerCache(p.serverId);
+    await syncCaddy(p.serverId, req.log, true); // drop its domains from the proxy
     audit(req, {
       action: "project.delete",
       targetType: "project",
       targetId: p.id,
-      meta: { name: p.name, removeVolumes: body.removeVolumes, removeImages: body.removeImages },
+      meta: { name: p.name, removeVolumes: body.removeVolumes, removeImages: body.removeImages, warnings: warnings.length },
     });
-    return { ok: true };
+    return { ok: true, warnings };
   });
 }

@@ -36,6 +36,27 @@
       "when": 1796429516317,
       "tag": "0004_domains_v2",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797014077601,
+      "tag": "0005_servers",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797022115975,
+      "tag": "0006_reprovision",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797022879618,
+      "tag": "0007_backups",
+      "breakpoints": true
     }
   ]
 }

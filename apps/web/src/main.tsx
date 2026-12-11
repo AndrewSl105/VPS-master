@@ -2,9 +2,10 @@ import { StrictMode, Suspense, type ReactNode } from "react";
 import { lazyNamed } from "./lib/lazy";
 import { RouteError } from "./features/placeholder/RouteError";
 import { createRoot } from "react-dom/client";
-import { createBrowserRouter, RouterProvider } from "react-router";
+import { createBrowserRouter, Navigate, RouterProvider, useLocation } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApiError } from "./api/client";
+import { CurrentServerScope } from "./api/server-scope";
 import { LoginPage, RequireAuth, SetupPage } from "./features/auth/AuthPages";
 import { OverviewPage } from "./features/overview/OverviewPage";
 import { NotFoundPage, PlaceholderPage } from "./features/placeholder/PlaceholderPage";
@@ -23,6 +24,14 @@ import {
   VolumesPage,
 } from "./features/docker/DockerPages";
 import { SecurityPage } from "./features/settings/SecurityPage";
+import {
+  AddServerPage,
+  ServerLayout,
+  ServerOverviewTab,
+  ServerSettingsTab,
+  ServerTerminalTab,
+  ServersPage,
+} from "./features/servers/ServerPages";
 import { ProjectLogsTab } from "./features/logs/ProjectLogsTab";
 import { Skeleton } from "./ui/Feedback";
 
@@ -32,9 +41,16 @@ const ProjectMetricsTab = lazyNamed(() => import("./features/metrics/MetricsPage
 const TerminalPage = lazyNamed(() => import("./features/terminal/TerminalPages"), "TerminalPage");
 const TerminalWindow = lazyNamed(() => import("./features/terminal/TerminalPages"), "TerminalWindow");
 const Lazy = ({ children }: { children: ReactNode }) => <Suspense fallback={<Skeleton className="h-96" />}>{children}</Suspense>;
+
+/** Old top-level Docker/Server URLs keep working: they open the local server's page (query string kept). */
+function ToLocalServer({ page }: { page: string }) {
+  const { search } = useLocation();
+  return <Navigate to={`/servers/local/${page}${search}`} replace />;
+}
 import { CleanupPage } from "./features/cleanup/CleanupPage";
 import { DomainsSettingsPage, ProjectDomainsTab } from "./features/domains/DomainPages";
 import { AuditPage } from "./features/settings/AuditPage";
+import { BackupsSettingsPage, ProjectBackupsTab } from "./features/backups/BackupPages";
 import { ApiPage } from "./features/settings/ApiPage";
 import { AppShell } from "./layout/AppShell";
 import { ALL_NAV_ITEMS } from "./layout/nav";
@@ -101,37 +117,55 @@ const router = createBrowserRouter([
             ),
           },
           { path: "domains", element: <ProjectDomainsTab /> },
+          { path: "backups", element: <ProjectBackupsTab /> },
           { path: "settings", element: <ProjectSettingsTab /> },
+          { path: "*", element: <NotFoundPage /> },
+        ],
+      },
+      { path: "servers", element: <ServersPage /> },
+      { path: "servers/new", element: <AddServerPage /> },
+      {
+        path: "servers/:serverId",
+        element: <ServerLayout />,
+        children: [
+          { index: true, element: <ServerOverviewTab /> },
+          { path: "containers", element: <ContainersPage /> },
+          { path: "images", element: <ImagesPage /> },
+          { path: "volumes", element: <VolumesPage /> },
+          { path: "networks", element: <NetworksPage /> },
+          { path: "disk", element: <DiskUsagePage /> },
+          {
+            path: "metrics",
+            element: (
+              <Lazy>
+                <MetricsPage />
+              </Lazy>
+            ),
+          },
+          { path: "cleanup", element: <CleanupPage /> },
+          { path: "terminal", element: <ServerTerminalTab /> },
+          { path: "settings", element: <ServerSettingsTab /> },
           { path: "*", element: <NotFoundPage /> },
         ],
       },
       { path: "settings/github", element: <GithubSettingsPage /> },
       { path: "env-groups", element: <EnvGroupsPage /> },
-      { path: "containers", element: <ContainersPage /> },
-      { path: "images", element: <ImagesPage /> },
-      { path: "volumes", element: <VolumesPage /> },
-      { path: "networks", element: <NetworksPage /> },
-      { path: "disk", element: <DiskUsagePage /> },
+      // Pre-0.11 URLs: the local server's pages.
+      ...["containers", "images", "volumes", "networks", "disk", "metrics", "cleanup"].map((p) => ({ path: p, element: <ToLocalServer page={p} /> })),
       { path: "settings/security", element: <SecurityPage /> },
-      {
-        path: "metrics",
-        element: (
-          <Lazy>
-            <MetricsPage />
-          </Lazy>
-        ),
-      },
-      { path: "cleanup", element: <CleanupPage /> },
       {
         path: "terminal",
         element: (
           <Lazy>
-            <TerminalPage />
+            <CurrentServerScope>
+              <TerminalPage />
+            </CurrentServerScope>
           </Lazy>
         ),
       },
       { path: "settings/domains", element: <DomainsSettingsPage /> },
       { path: "settings/audit", element: <AuditPage /> },
+      { path: "settings/backups", element: <BackupsSettingsPage /> },
       { path: "settings/api", element: <ApiPage /> },
       { path: "env-groups/:groupId", element: <EnvGroupPage /> },
       ...ALL_NAV_ITEMS.filter((i) => i.phase).map((i) => ({ path: i.to.slice(1), element: <PlaceholderPage /> })),
