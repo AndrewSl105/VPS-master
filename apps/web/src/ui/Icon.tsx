@@ -1,4 +1,5 @@
 import type { SVGProps } from "react";
+import { LOGO_PATH, LOGO_VIEWBOX } from "./logoPath";
 
 /** 16×16 line icons, 1.5px stroke, currentColor. */
 const PATHS = {
@@ -166,9 +167,8 @@ export function Icon({ name, size = 16, ...rest }: { name: IconName; size?: numb
 
 export function Logo({ size = 22 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 22 22" aria-hidden="true">
-      <rect x="1" y="1" width="20" height="20" fill="var(--bg)" stroke="var(--line)" strokeWidth="1.5" />
-      <rect x="6" y="6" width="10" height="10" fill="var(--line)" />
+    <svg width={size} height={size} viewBox={LOGO_VIEWBOX} aria-hidden="true">
+      <path fill="var(--fg)" fillRule="evenodd" d={LOGO_PATH} />
     </svg>
   );
 }
