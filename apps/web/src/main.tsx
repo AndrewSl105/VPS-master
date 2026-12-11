@@ -23,6 +23,14 @@ import {
   VolumesPage,
 } from "./features/docker/DockerPages";
 import { SecurityPage } from "./features/settings/SecurityPage";
+import {
+  AddServerPage,
+  ServerLayout,
+  ServerOverviewTab,
+  ServerSettingsTab,
+  ServerTerminalTab,
+  ServersPage,
+} from "./features/servers/ServerPages";
 import { ProjectLogsTab } from "./features/logs/ProjectLogsTab";
 import { Skeleton } from "./ui/Feedback";
 
@@ -102,6 +110,23 @@ const router = createBrowserRouter([
           },
           { path: "domains", element: <ProjectDomainsTab /> },
           { path: "settings", element: <ProjectSettingsTab /> },
+          { path: "*", element: <NotFoundPage /> },
+        ],
+      },
+      { path: "servers", element: <ServersPage /> },
+      { path: "servers/new", element: <AddServerPage /> },
+      {
+        path: "servers/:serverId",
+        element: <ServerLayout />,
+        children: [
+          { index: true, element: <ServerOverviewTab /> },
+          { path: "containers", element: <ContainersPage /> },
+          { path: "images", element: <ImagesPage /> },
+          { path: "volumes", element: <VolumesPage /> },
+          { path: "networks", element: <NetworksPage /> },
+          { path: "disk", element: <DiskUsagePage /> },
+          { path: "terminal", element: <ServerTerminalTab /> },
+          { path: "settings", element: <ServerSettingsTab /> },
           { path: "*", element: <NotFoundPage /> },
         ],
       },

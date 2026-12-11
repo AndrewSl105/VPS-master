@@ -130,6 +130,7 @@ export async function projectDtos(rows: ProjectRow[]): Promise<ProjectDto[]> {
       id: p.id,
       name: p.name,
       slug: p.slug,
+      serverId: p.serverId,
       health: h.health,
       servicesRunning: h.running,
       servicesTotal: h.total,

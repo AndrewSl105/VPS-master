@@ -20,4 +20,6 @@ Object.assign(process.env, {
   PUBLIC_IPV6: "2001:db8::10",
   CADDY_ADMIN_SOCKET: path.join(dir, "no-caddy.sock"),
   DOCKER_SOCKET: path.join(dir, "no-docker.sock"),
+  // Unix socket paths are limited to ~104 bytes: keep the proxy dir short.
+  PANEL_RUN_DIR: fs.mkdtempSync("/tmp/pnl-"),
 });

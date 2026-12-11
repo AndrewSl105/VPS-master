@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Multi-server, phase 2: SSH servers
+
+- **Add a server with its IP and root password** (Servers → Add server). The wizard shows the server's SSH host key fingerprint and waits for you to confirm it before any credentials are sent. The panel then installs its own SSH key, Docker + compose (`scripts/node-bootstrap.sh`, now shared with `install.sh`), the node stack (Caddy, admin socket at `/run/panel-node/caddy/admin.sock`) and detects public IPs, with a live step log. Ubuntu 22.04/24.04 and Debian 12 are supported ("try anyway" for others); busy ports 80/443 stop setup unless you continue without domains. Users other than root need passwordless sudo.
+- **The password is never stored**: it lives in memory until the panel's key works and is masked in every log line. Tests check the database file, the audit log and the onboarding log for it.
+- **Host key pinning**: a changed host key blocks the connection (status "Host key changed"); accept the new key in the server's settings (sudo mode) after comparing fingerprints.
+- **SSH transport**: persistent connection with keepalive and backoff reconnects; commands run with a clean environment and shell-quoted arguments; cancelling a command kills its whole process group on the server; Docker and the Caddy admin API are reached through local socket proxies, so container logs, exec, stats and events work exactly as locally.
+- **Servers pages**: list with status, CPU/RAM/disk sparklines and project counts; per server: Overview (metrics, facts), Containers, Images, Volumes, Networks, Disk, Terminal (SSH shell), Settings (rename, public IPs, check now, rotate key, accept new host key, remove: detach or stop and delete). Failed setups can be retried from the failed step.
+- Container logs/terminal/inspect, Docker pages and the project tabs now act on the server they belong to.
+- Deploying projects to added servers comes in the next phase.
+
 ### Multi-server, phase 1: node abstraction (no behaviour change)
 
 Groundwork for deploying to several servers (see `docs/MULTI_SERVER.md`). The machine the panel runs on becomes the server `local`; everything keeps working exactly as before.

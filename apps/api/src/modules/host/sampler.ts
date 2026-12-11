@@ -16,6 +16,8 @@ class HostSampler {
   private dockerRoot = "/var/lib/docker";
   private dockerUsedBytes: number | null = null;
   private busy = false;
+  private stopped = false;
+  private dfTimer: NodeJS.Timeout | null = null;
 
   constructor(
     readonly serverId: string,
@@ -24,15 +26,24 @@ class HostSampler {
 
   start(intervalMs = 5000) {
     if (this.timer) return;
+    this.stopped = false;
     dockerOf(this.serverId)
       .info()
       .then((i: { DockerRootDir?: string }) => (this.dockerRoot = i.DockerRootDir ?? this.dockerRoot))
       .catch(() => {});
     this.refreshDockerUsage();
-    setInterval(() => this.refreshDockerUsage(), 5 * 60_000).unref();
+    this.dfTimer = setInterval(() => this.refreshDockerUsage(), 5 * 60_000);
+    this.dfTimer.unref();
     void this.sample();
     this.timer = setInterval(() => void this.sample(), intervalMs);
     this.timer.unref();
+  }
+
+  stop() {
+    this.stopped = true;
+    if (this.timer) clearInterval(this.timer);
+    if (this.dfTimer) clearInterval(this.dfTimer);
+    this.timer = this.dfTimer = null;
   }
 
   /** `docker system df` is slow-ish; refresh rarely. */
@@ -56,7 +67,7 @@ class HostSampler {
       const { sample, state, first } = computeHostSample(raw, this.state);
       this.state = state;
       // The first sample has no deltas; don't publish zero CPU/network.
-      if (first) return;
+      if (first || this.stopped) return;
       this.ring.push(sample);
       if (this.ring.length > RING) this.ring.shift();
       this.emit(this.serverId, sample);
@@ -113,15 +124,27 @@ class HostSamplers {
     return s;
   }
 
-  /** Start sampling every known node. */
-  startAll(intervalMs = 5000) {
-    for (const id of nodes.ids()) {
+  /** Start sampling a node: every 5 s locally, every 10 s over SSH (one remote command per tick). */
+  start(serverId: string) {
+    const local = nodes.server(serverId).transport === "local";
+    this.for(serverId).start(local ? 5000 : 10_000);
+  }
+
+  /** Start sampling every provisioned node. */
+  startAll() {
+    for (const id of nodes.readyIds()) {
       try {
-        this.for(id).start(intervalMs);
+        this.start(id);
       } catch {
         /* transport not available (yet) */
       }
     }
+  }
+
+  /** Stop and forget a node's sampler (server removed). */
+  remove(serverId: string) {
+    this.samplers.get(serverId)?.stop();
+    this.samplers.delete(serverId);
   }
 
   kpi(serverId: string): HostKpi | null {

@@ -35,6 +35,7 @@ ENV NODE_ENV=production \
     DATA_DIR=/var/lib/panel \
     WEB_DIST=/app/public \
     MIGRATIONS_DIR=/app/drizzle \
+    SCRIPTS_DIR=/app/scripts \
     PANEL_VERSION=${PANEL_VERSION}
 WORKDIR /app
 
@@ -43,6 +44,8 @@ COPY --from=build /out/package.json ./package.json
 COPY --from=build /src/apps/api/dist ./dist
 COPY --from=build /src/apps/api/drizzle ./drizzle
 COPY --from=build /src/apps/web/dist ./public
+# Shell scripts the panel uploads to servers it adds (node-bootstrap.sh).
+COPY --from=build /src/scripts ./scripts
 
 LABEL panel.managed=system org.opencontainers.image.title=panel org.opencontainers.image.version=${PANEL_VERSION}
 EXPOSE 8080

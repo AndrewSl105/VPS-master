@@ -21,6 +21,10 @@ export const NAV: NavSection[] = [
     ],
   },
   {
+    section: "Servers",
+    items: [{ to: "/servers", label: "Servers", icon: "server" }],
+  },
+  {
     section: "Docker",
     items: [
       { to: "/containers", label: "Containers", icon: "box" },

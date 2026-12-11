@@ -1,10 +1,14 @@
+import path from "node:path";
 import Docker from "dockerode";
 import { eq, or } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { db } from "../db/client";
 import { projects, servers } from "../db/schema";
+import { decrypt } from "../lib/crypto";
 import { HttpError } from "../lib/errors";
 import { CADDY_SOCKET, DOCKER_SOCKET, LocalTransport } from "./local";
+import { panelRunDir, SocketProxy } from "./socket-proxy";
+import { HostKeyMismatchError, SshTransport } from "./ssh";
 import type { NodeStatus, NodeTransport } from "./types";
 
 /** Id of the node the panel runs on (created by migration 0005). */
@@ -14,15 +18,21 @@ export type ServerRow = typeof servers.$inferSelect;
 
 type StatusListener = (serverId: string, status: NodeStatus, prev: NodeStatus) => void;
 
+/** A remote server is provisioned once onboarding finished (it records the Docker version last). */
+export const isProvisioned = (row: ServerRow) => row.transport === "local" || (!!row.dockerVersion && row.status !== "onboarding");
+
 /**
- * Lazily created transports and Docker clients, one per server. Phase 1 only knows the `local`
- * transport; ssh/agent nodes come in later phases.
+ * Lazily created transports, Docker clients and socket proxies, one per server.
+ * Remote nodes get local unix-socket proxies (Docker, Caddy admin) so dockerode and the Caddy client
+ * work the same for every transport.
  */
 class NodeRegistry {
   private transports = new Map<string, NodeTransport>();
   private dockers = new Map<string, Docker>();
+  private proxies = new Map<string, SocketProxy>();
   private statuses = new Map<string, NodeStatus>();
   private listeners = new Set<StatusListener>();
+  private resetListeners = new Set<(serverId: string) => void>();
 
   server(serverId: string): ServerRow {
     const row = db.select().from(servers).where(eq(servers.id, serverId)).get();
@@ -36,26 +46,56 @@ class NodeRegistry {
     return ids.sort((a, b) => (a === LOCAL_SERVER_ID ? -1 : b === LOCAL_SERVER_ID ? 1 : a.localeCompare(b)));
   }
 
+  /** Ids of servers that finished onboarding (samplers, Caddy sync, cleanup walk these). */
+  readyIds(): string[] {
+    return this.ids().filter((id) => isProvisioned(this.server(id)));
+  }
+
   get(serverId: string): NodeTransport {
     const cached = this.transports.get(serverId);
     if (cached) return cached;
     const row = this.server(serverId);
     let t: NodeTransport;
     if (row.transport === "local") t = new LocalTransport(row.id, this.docker(row.id));
-    else throw new HttpError(501, "transport_unsupported", `The "${row.transport}" transport is not supported in this version yet`);
+    else if (row.transport === "ssh") {
+      if (!row.sshPrivateKeyEnc || !row.hostKeyFingerprint || !row.host || !row.username) {
+        throw new HttpError(409, "server_not_ready", `Server "${row.name}" is not set up yet`);
+      }
+      t = new SshTransport({
+        serverId: row.id,
+        target: {
+          host: row.host,
+          port: row.port ?? 22,
+          username: row.username,
+          auth: { privateKey: decrypt(row.sshPrivateKeyEnc) },
+          hostKeyFingerprint: row.hostKeyFingerprint,
+        },
+        useSudo: row.useSudo,
+        dataDir: row.dataDir,
+        onStatus: (status, message) => this.setStatus(row.id, status, message),
+      });
+    } else throw new HttpError(501, "transport_unsupported", `The "${row.transport}" transport is not supported in this version yet`);
     this.transports.set(serverId, t);
     return t;
   }
 
-  /** dockerode for a node. Local: the Docker socket itself. */
+  private proxy(serverId: string, target: "docker" | "caddy-admin"): string {
+    const key = `${serverId}/${target}`;
+    const existing = this.proxies.get(key);
+    if (existing) return existing.socketPath;
+    const transport = this.get(serverId);
+    const p = new SocketProxy(path.join(panelRunDir(), `${serverId}-${target === "docker" ? "d" : "c"}.sock`), () => transport.openSocket(target));
+    this.proxies.set(key, p);
+    return p.socketPath;
+  }
+
+  /** dockerode for a node. Local: the Docker socket itself; remote: the local proxy socket. */
   docker(serverId: string): Docker {
     const cached = this.dockers.get(serverId);
     if (cached) return cached;
     const row = this.server(serverId);
-    if (row.transport !== "local") {
-      throw new HttpError(501, "transport_unsupported", `The "${row.transport}" transport is not supported in this version yet`);
-    }
-    const d = new Docker({ socketPath: DOCKER_SOCKET });
+    const socketPath = row.transport === "local" ? DOCKER_SOCKET : this.proxy(serverId, "docker");
+    const d = new Docker({ socketPath });
     this.dockers.set(serverId, d);
     return d;
   }
@@ -78,10 +118,31 @@ class NodeRegistry {
   /** Path of the unix socket the panel dials to reach this node's Caddy admin API. */
   caddyAdminSocket(serverId: string): string {
     const row = this.server(serverId);
-    if (row.transport !== "local") {
-      throw new HttpError(501, "transport_unsupported", `The "${row.transport}" transport is not supported in this version yet`);
+    return row.transport === "local" ? CADDY_SOCKET : this.proxy(serverId, "caddy-admin");
+  }
+
+  /**
+   * Forget everything cached for a server (after a new key, a new host key, removal). The next use
+   * builds a fresh transport from the database.
+   */
+  async reset(serverId: string) {
+    const t = this.transports.get(serverId);
+    this.transports.delete(serverId);
+    this.dockers.delete(serverId);
+    for (const [key, p] of this.proxies) {
+      if (key.startsWith(`${serverId}/`)) {
+        p.close();
+        this.proxies.delete(key);
+      }
     }
-    return CADDY_SOCKET;
+    this.statuses.delete(serverId);
+    for (const fn of this.resetListeners) fn(serverId);
+    await t?.close().catch(() => undefined);
+  }
+
+  onReset(fn: (serverId: string) => void) {
+    this.resetListeners.add(fn);
+    return () => this.resetListeners.delete(fn);
   }
 
   status(serverId: string): NodeStatus {
@@ -93,9 +154,13 @@ class NodeRegistry {
     return () => this.listeners.delete(fn);
   }
 
-  private setStatus(serverId: string, status: NodeStatus, message: string | null = null) {
+  setStatus(serverId: string, status: NodeStatus, message: string | null = null) {
     const prev = this.status(serverId);
     this.statuses.set(serverId, status);
+    const row = db.select({ status: servers.status, dockerVersion: servers.dockerVersion, transport: servers.transport }).from(servers).where(eq(servers.id, serverId)).get();
+    if (!row) return;
+    // While onboarding runs (or after it failed) the onboarding job owns servers.status.
+    if (row.transport !== "local" && (row.status === "onboarding" || !row.dockerVersion)) return;
     const dbStatus = status === "connecting" ? "offline" : status;
     db.update(servers)
       .set({ status: dbStatus, statusMessage: message, ...(status === "online" ? { lastSeenAt: new Date() } : {}), updatedAt: new Date() })
@@ -104,17 +169,25 @@ class NodeRegistry {
     if (prev !== status) for (const fn of this.listeners) fn(serverId, status, prev);
   }
 
-  /** Ping every node; updates status, servers.status/last_seen_at and notifies listeners. */
-  async checkAll(log?: FastifyBaseLogger) {
-    for (const id of this.ids()) {
-      try {
-        const { ok } = await this.get(id).ping();
-        this.setStatus(id, ok ? "online" : "offline", ok ? null : "Docker is not reachable");
-      } catch (err) {
-        log?.warn({ err, serverId: id }, "node check failed");
-        this.setStatus(id, "error", (err as Error).message);
+  /** Ping one node; updates its status. */
+  async check(serverId: string, log?: FastifyBaseLogger): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
+    try {
+      const r = (await this.get(serverId).ping()) as { ok: boolean; latencyMs: number; error?: string };
+      this.setStatus(serverId, r.ok ? "online" : "offline", r.ok ? null : (r.error ?? "Docker is not reachable"));
+      return r;
+    } catch (err) {
+      if (err instanceof HostKeyMismatchError) this.setStatus(serverId, "host_key_mismatch", err.message);
+      else {
+        log?.warn({ err, serverId }, "node check failed");
+        this.setStatus(serverId, "error", (err as Error).message);
       }
+      return { ok: false, latencyMs: 0, error: (err as Error).message };
     }
+  }
+
+  /** Ping every provisioned node. */
+  async checkAll(log?: FastifyBaseLogger) {
+    for (const id of this.readyIds()) await this.check(id, log);
   }
 
   startHealthLoop(log?: FastifyBaseLogger, intervalMs = 30_000) {

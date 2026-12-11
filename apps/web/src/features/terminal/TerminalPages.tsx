@@ -21,7 +21,8 @@ let nextId = 1;
 
 function windowUrl(t: TerminalTarget, label: string) {
   const q = t.kind === "host" ? "target=host" : `container=${encodeURIComponent(t.containerId)}`;
-  return `/terminal/window?${q}&name=${encodeURIComponent(label)}`;
+  const server = t.serverId && t.serverId !== "local" ? `&server=${encodeURIComponent(t.serverId)}` : "";
+  return `/terminal/window?${q}${server}&name=${encodeURIComponent(label)}`;
 }
 
 export function openTerminalWindow(t: TerminalTarget, label: string) {
@@ -227,7 +228,12 @@ export function TerminalWindow() {
   const [params] = useSearchParams();
   const container = params.get("container");
   const name = params.get("name") ?? (container ? "container" : "server");
-  const target: TerminalTarget | null = container ? { kind: "container", containerId: container } : params.get("target") === "host" ? { kind: "host" } : null;
+  const serverId = params.get("server") ?? undefined;
+  const target: TerminalTarget | null = container
+    ? { kind: "container", containerId: container, serverId }
+    : params.get("target") === "host"
+      ? { kind: "host", serverId }
+      : null;
   const sudo = useSudo();
   const [confirmed, setConfirmed] = useState(false);
 

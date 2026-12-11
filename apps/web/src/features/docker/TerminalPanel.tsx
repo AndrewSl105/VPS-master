@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import { withServer } from "../../api/server-scope";
 import { wsUrl } from "../../api/ws";
 import { cn } from "../../lib/cn";
 
@@ -13,9 +14,11 @@ const CLOSE_REASONS: Record<number, string> = {
   4500: "The shell could not be started.",
 };
 
-export type TerminalTarget = { kind: "host" } | { kind: "container"; containerId: string };
+/** `serverId` omitted = the local server. */
+export type TerminalTarget = { kind: "host"; serverId?: string } | { kind: "container"; containerId: string; serverId?: string };
 
-export const terminalWsPath = (t: TerminalTarget) => (t.kind === "host" ? "/ws/host/terminal" : `/ws/containers/${t.containerId}/exec`);
+export const terminalWsPath = (t: TerminalTarget) =>
+  withServer(t.kind === "host" ? "/ws/host/terminal" : `/ws/containers/${t.containerId}/exec`, t.serverId);
 
 /**
  * xterm.js session over WebSocket (protocol: JSON {type:"input"|"resize"} up, raw output down).

@@ -459,3 +459,31 @@ export const serverJoinTokens = sqliteTable("server_join_tokens", {
 - `install.sh`: `--panel-only`; підтримка роздачі `node/install.sh`.
 
 **Почни з фази 1.** Перш ніж писати код, коротко (до 30 рядків) опиши в чаті, як саме розкладеш рефакторинг фази 1 по файлах. Після цього виконуй, не чекаючи підтвердження, якщо ніде немає суперечностей із цим документом.
+
+---
+
+## 13. Доповнення: агент на Go
+
+Агент на нодах пишемо на Go, а не на TypeScript. Панель і веб лишаються на TS. Розділ 5 діє з такими змінами. Фаз 1–4 це не стосується, агент реалізуємо у фазі 5.
+
+1. **Структура.** Агент — окремий Go-модуль `/agent` (go 1.23+), він не входить у pnpm-workspace.
+   - `cmd/panel-agent`: команди `run`, `enroll`, `version`, `uninstall`.
+   - `internal/{conn, mux, rpc, execx, fsx, sockproxy, ptyx, stats, dockerev, update, identity, config}`.
+   - Залежності: `coder/websocket`, `creack/pty`, `x/sys`. Docker SDK не потрібен.
+   - Логи пишемо через `slog`, контекст передаємо через `context.Context`.
+2. **Протокол.** Єдине джерело правди — `/proto/agent-protocol.schema.json`.
+   - `pnpm proto:gen` генерує типи для TS (`packages/shared`) і для Go (`agent/internal/proto`).
+   - `pnpm check` перевіряє, що згенеровані файли актуальні.
+   - Бінарні фрейми мають однаковий формат у TS і Go. Еталонні фікстури з `/proto/fixtures` перевіряють тести обох мов.
+3. **Запуск.** Агент — статичний бінарник (`CGO_ENABLED=0`, amd64 і arm64), який працює як systemd-сервіс, а не в контейнері. Стек ноди містить лише Caddy, його admin-сокет лежить на хості в `/run/panel-node/caddy/admin.sock`.
+4. **Безпека.**
+   - `exec` дозволений лише з allowlist; процес запускається з `Setpgid`, а при скасуванні агент вбиває всю групу (`kill -pgid`).
+   - `fs` працює лише в дозволених коренях, із захистом від symlink і шкідливих tar.
+   - PTY агент відкриває сам, без nsenter.
+5. **Роздача.** Dockerfile панелі збирає агента в окремому golang-stage. Панель роздає `/node/agent/<version>/<arch>` разом із `SHA256SUMS` і `/node/install.sh`.
+6. **Self-update.** Агент завантажує новий бінарник, перевіряє SHA256 і замінює старий атомарним rename. Якщо нова версія падає, `OnFailure=panel-agent-rollback.service` повертає попередню (`.prev`).
+7. **Критерії.**
+   - RSS у простої менше 25 МБ.
+   - Нода лишається online, навіть якщо Docker зупинено; панель показує діагностику і може перезапустити Docker.
+   - Перехід ssh → agent → ssh не перезапускає проєкти.
+   - `go vet`, `golangci-lint` і `go test -race` зелені.

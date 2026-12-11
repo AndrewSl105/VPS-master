@@ -3,6 +3,7 @@ import { Outlet, useNavigate, useOutletContext, useParams } from "react-router";
 import type { ProjectDto } from "@panel/shared";
 import type { ApiError } from "../../api/client";
 import { useDeploy, useProject, useProjectAction } from "../../api/hooks";
+import { ServerScope } from "../../api/server-scope";
 import { formatRelative } from "../../lib/format";
 import { SplitButton } from "../../ui/Controls";
 import { Callout, Skeleton } from "../../ui/Feedback";
@@ -135,7 +136,9 @@ export function ProjectLayout() {
       </div>
 
       <div className="mt-8">
-        <Outlet context={{ project }} />
+        <ServerScope serverId={project.serverId}>
+          <Outlet context={{ project }} />
+        </ServerScope>
       </div>
 
       <ConfirmDialog

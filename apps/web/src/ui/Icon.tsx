@@ -3,6 +3,7 @@ import { LOGO_PATH, LOGO_VIEWBOX } from "./logoPath";
 
 /** 16×16 line icons, 1.5px stroke, currentColor. */
 const PATHS = {
+  server: <path d="M2 2.5h12V7H2zM2 9h12v4.5H2zM4.5 4.75h1M4.5 11.25h1M9 4.75h2.5M9 11.25h2.5" />,
   folder: <path d="M1.5 3.5h5l1.5 2h6.5v8h-13z" />,
   layers: <path d="M8 1.5l6.5 3.5L8 8.5 1.5 5zM1.5 8.5L8 12l6.5-3.5M1.5 11.5L8 15l6.5-3.5" />,
   box: (

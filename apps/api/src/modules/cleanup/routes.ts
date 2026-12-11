@@ -86,7 +86,7 @@ export function startCleanupScheduler(log: FastifyBaseLogger) {
     if (pending && !busy && !isCleanupRunning()) {
       pending = false;
       // One server after another, never in parallel.
-      for (const serverId of nodes.ids()) {
+      for (const serverId of nodes.readyIds()) {
         try {
           const run = await runCleanup(serverId, "schedule");
           log.info({ serverId, removed: run?.removed.length, bytes: run?.bytesReclaimed }, "scheduled cleanup finished");

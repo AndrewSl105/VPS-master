@@ -76,9 +76,15 @@ describe("node registry", () => {
   });
 
   it("refuses transports this version doesn't have yet", () => {
-    db.insert(servers).values({ id: "ssh1", name: "ssh-one", transport: "ssh", dataDir: "/var/lib/panel-node" }).run();
-    expect(() => nodes.get("ssh1")).toThrow(/not supported/);
-    expect(() => nodes.docker("ssh1")).toThrow(/not supported/);
+    db.insert(servers).values({ id: "ag1", name: "agent-one", transport: "agent", dataDir: "/var/lib/panel-node" }).run();
+    expect(() => nodes.get("ag1")).toThrow(/not supported/);
+  });
+
+  it("refuses an SSH server that hasn't finished setup", () => {
+    db.insert(servers).values({ id: "ssh1", name: "ssh-one", transport: "ssh", status: "onboarding", dataDir: "/var/lib/panel-node" }).run();
+    expect(() => nodes.get("ssh1")).toThrow(/not set up/);
+    expect(() => nodes.docker("ssh1")).toThrow(/not set up/);
+    expect(nodes.readyIds()).not.toContain("ssh1");
   });
 });
 
@@ -105,8 +111,9 @@ describe("Caddy config per server", () => {
     expect(hosts("n2")).not.toContain("panel.example.com");
   });
 
-  it("keeps Caddy's admin listener on its in-container socket", () => {
-    expect(buildCaddyConfig("n2").admin).toEqual(buildCaddyConfig(LOCAL_SERVER_ID).admin);
+  it("points Caddy's admin listener at the socket inside that node's Caddy container", () => {
+    expect(buildCaddyConfig("n2").admin).toEqual({ listen: "unix//run/caddy-admin/admin.sock" });
+    expect(buildCaddyConfig(LOCAL_SERVER_ID).admin).toEqual({ listen: `unix/${process.env.CADDY_ADMIN_SOCKET}` });
   });
 });
 

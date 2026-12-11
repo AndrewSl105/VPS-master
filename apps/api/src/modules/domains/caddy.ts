@@ -20,6 +20,9 @@ export { CADDY_SOCKET };
 export const PROXY_NETWORK = "panel_proxy";
 const CADDY_HOST = process.env.CADDY_HOST ?? "caddy";
 
+/** Admin socket inside a remote node's Caddy container (panel-node stack); on the host: /run/panel-node/caddy/admin.sock. */
+export const NODE_CADDY_SOCKET = "/run/caddy-admin/admin.sock";
+
 /** The node whose Caddy also serves the panel's own domain. */
 export const PANEL_SERVER_ID = LOCAL_SERVER_ID;
 
@@ -81,7 +84,13 @@ const NS = 1_000_000_000;
  * reverse_proxy keeps the original Host and adds X-Forwarded-For/Proto/Host (Caddy defaults) — S3
  * presigned URLs depend on Host, so no header rewriting here.
  */
-export function buildCaddyConfigFrom(input: { panelDomain?: string | null; email?: string | null; domains: RouteDomain[] }) {
+export function buildCaddyConfigFrom(input: {
+  panelDomain?: string | null;
+  email?: string | null;
+  domains: RouteDomain[];
+  /** Caddy's admin socket inside its container (default: the panel stack's). */
+  adminSocket?: string;
+}) {
   const { panelDomain, email } = input;
   const securityHeaders = { handler: "headers", response: { set: { "Strict-Transport-Security": ["max-age=31536000"] }, delete: ["Server"] } };
   const encode = { handler: "encode", encodings: { zstd: {}, gzip: {} } };
@@ -119,7 +128,7 @@ export function buildCaddyConfigFrom(input: { panelDomain?: string | null; email
   }
 
   return {
-    admin: { listen: `unix/${CADDY_SOCKET}` },
+    admin: { listen: `unix/${input.adminSocket ?? CADDY_SOCKET}` },
     apps: {
       http: { servers: { srv0: { listen: [":443"], routes } } },
       tls: { automation: { policies: [{ issuers: [{ module: "acme", ...(email ? { email } : {}) }] }] } },
@@ -141,6 +150,7 @@ export function buildCaddyConfig(serverId: string = LOCAL_SERVER_ID) {
     .all();
   return buildCaddyConfigFrom({
     panelDomain: serverId === PANEL_SERVER_ID ? process.env.PANEL_DOMAIN : null,
+    adminSocket: nodes.server(serverId).transport === "local" ? CADDY_SOCKET : NODE_CADDY_SOCKET,
     email: process.env.ACME_EMAIL,
     domains: rows.map(({ d, slug }) => ({
       hostname: d.hostname,
@@ -193,8 +203,9 @@ export async function syncCaddy(serverId: string, log?: FastifyBaseLogger, force
 /** Sync every node one after another. Returns the first error (prefixed with the server) or null. */
 export async function syncAllCaddy(log?: FastifyBaseLogger, force = false): Promise<string | null> {
   let first: string | null = null;
-  const many = nodes.ids().length > 1;
-  for (const id of nodes.ids()) {
+  const ids = nodes.readyIds();
+  const many = ids.length > 1;
+  for (const id of ids) {
     const err = await syncCaddy(id, log, force);
     if (err && !first) first = many ? `${nodes.server(id).name}: ${err}` : err;
   }
@@ -266,4 +277,14 @@ export function certStatus(serverId: string, hostname: string): Promise<CertInfo
       resolve({ status: "unknown", issuer: null, expiresAt: null });
     });
   });
+}
+
+/** Is the node's Caddy admin API answering? Null on success, or the error. */
+export async function caddyPing(serverId: string): Promise<string | null> {
+  try {
+    const r = await admin(serverId, "GET", "/config/");
+    return r.status === 200 ? null : `Caddy admin API answered ${r.status}`;
+  } catch (err) {
+    return `Caddy admin API unreachable: ${(err as Error).message}`;
+  }
 }

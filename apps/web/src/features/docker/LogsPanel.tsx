@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ContainerLogLine } from "@panel/shared";
+import { useServerId, withServer } from "../../api/server-scope";
 import { wsUrl } from "../../api/ws";
 import { cn } from "../../lib/cn";
 import { Icon } from "../../ui/Icon";
@@ -22,11 +23,12 @@ export function LogsPanel({ containerId, name }: { containerId: string; name: st
   const [query, setQuery] = useState("");
   const [onlyMatches, setOnlyMatches] = useState(true);
   const box = useRef<HTMLDivElement>(null);
+  const serverId = useServerId();
 
   useEffect(() => {
     setLines([]);
     setState("connecting");
-    const ws = new WebSocket(wsUrl(`/ws/containers/${containerId}/logs?tail=${tail}`));
+    const ws = new WebSocket(wsUrl(withServer(`/ws/containers/${containerId}/logs?tail=${tail}`, serverId)));
     ws.onopen = () => setState("live");
     ws.onmessage = (m) => {
       const msg = JSON.parse(String(m.data)) as { lines?: ContainerLogLine[]; ended?: boolean };
@@ -36,7 +38,7 @@ export function LogsPanel({ containerId, name }: { containerId: string; name: st
     ws.onerror = () => setState("error");
     ws.onclose = () => setState((s) => (s === "live" ? "ended" : s));
     return () => ws.close();
-  }, [containerId, tail]);
+  }, [containerId, tail, serverId]);
 
   const visible = useMemo(() => {
     if (!query || !onlyMatches) return lines;

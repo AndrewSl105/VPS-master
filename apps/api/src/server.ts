@@ -18,6 +18,8 @@ import { envRoutes } from "./modules/env/routes";
 import { githubRoutes } from "./modules/github/routes";
 import { hostSamplers } from "./modules/host/sampler";
 import { nodes } from "./nodes/registry";
+import { serverRoutes, serverWsRoutes } from "./modules/servers/routes";
+import { markInterruptedOnboardings } from "./modules/servers/onboarding";
 import { projectRoutes } from "./modules/projects/routes";
 import { webhookRoutes } from "./modules/webhooks/routes";
 import { dockerRoutes } from "./modules/docker/routes";
@@ -94,6 +96,8 @@ async function main() {
   await app.register(githubRoutes, { prefix: "/api" });
   await app.register(webhookRoutes, { prefix: "/api" });
   await app.register(deployRoutes, { prefix: "/api" });
+  await app.register(serverRoutes, { prefix: "/api" });
+  await app.register(serverWsRoutes); // /ws/servers/:serverId/onboarding
   await app.register(dockerRoutes, { prefix: "/api/servers/:serverId" });
   await app.register(dockerRoutes, { prefix: "/api" }); // deprecated aliases for the local server
   await app.register(settingsRoutes, { prefix: "/api" });
@@ -111,6 +115,7 @@ async function main() {
 
   deployQueue.setLogger(app.log);
   deployQueue.recover();
+  markInterruptedOnboardings();
   nodes.startHealthLoop(app.log);
   hostSamplers.startAll();
   containerStats.startAll();

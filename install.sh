@@ -51,28 +51,8 @@ EMAIL_RE='^[^@[:space:]|]+@[^@[:space:]|]+\.[^@[:space:]|]+$'
 PORT_RE='^[0-9]{1,5}$'
 
 # ── Docker ────────────────────────────────────────────────────────────────
-install_docker() {
-  info "Installing Docker Engine + compose plugin (official apt repo)"
-  . /etc/os-release
-  [[ "${ID:-}" == "ubuntu" ]] || warn "Not Ubuntu (${ID:-unknown}); trying the Ubuntu repo anyway"
-  apt-get update -qq
-  apt-get install -y -qq ca-certificates curl
-  install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-  chmod a+r /etc/apt/keyrings/docker.asc
-  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${UBUNTU_CODENAME:-$VERSION_CODENAME} stable" \
-    > /etc/apt/sources.list.d/docker.list
-  apt-get update -qq
-  apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-  systemctl enable --now docker
-}
-
-if ! command -v docker >/dev/null 2>&1; then
-  install_docker
-elif ! docker compose version >/dev/null 2>&1; then
-  info "Installing docker compose plugin"
-  apt-get update -qq && apt-get install -y -qq docker-compose-plugin
-fi
+# Same script the panel runs on servers it adds (Docker Engine + compose plugin, idempotent).
+sh "$REPO_DIR/scripts/node-bootstrap.sh" || die "Docker installation failed"
 docker info >/dev/null 2>&1 || die "Docker daemon is not running"
 info "Docker $(docker version --format '{{.Server.Version}}'), $(docker compose version --short 2>/dev/null || echo compose)"
 

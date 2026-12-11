@@ -50,6 +50,7 @@ class ContainerStatsCollector {
   private projectRing = new Map<string, number[]>();
   private running = false;
   private started = false;
+  private timer: NodeJS.Timeout | null = null;
   private tick = 0;
 
   constructor(
@@ -68,7 +69,14 @@ class ContainerStatsCollector {
         .finally(() => (this.running = false));
     };
     tick();
-    setInterval(tick, intervalMs).unref();
+    this.timer = setInterval(tick, intervalMs);
+    this.timer.unref();
+  }
+
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.started = false;
   }
 
   private async collect() {
@@ -196,8 +204,14 @@ class ContainerStatsCollectors {
     return c;
   }
 
+  /** Stop and forget a node's collector (server removed). */
+  remove(serverId: string) {
+    this.collectors.get(serverId)?.stop();
+    this.collectors.delete(serverId);
+  }
+
   startAll(intervalMs = 10_000) {
-    for (const id of nodes.ids()) {
+    for (const id of nodes.readyIds()) {
       try {
         this.for(id).start(intervalMs);
       } catch {
