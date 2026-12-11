@@ -8,6 +8,8 @@ import { audit } from "../../lib/audit";
 import { COMPOSE_PROJECT_LABEL, containerLogTail, dockerOf, invalidateContainerCache, listAllContainers, SYSTEM_LABEL } from "../../lib/docker";
 import { nodes, type ServerRow } from "../../nodes/registry";
 import { checkServer, rekeyServer, serverDto } from "../servers/service";
+import { restartDocker, updateAgent } from "../servers/agent-ops";
+import { createJoinToken, installCommand, panelPublicUrl } from "../agents/tokens";
 import { syncCaddy } from "../domains/caddy";
 import { serverWithIp } from "../domains/dns";
 import { planCleanup, runCleanup } from "../cleanup/service";
@@ -111,7 +113,8 @@ const serverView = (s: ReturnType<typeof serverDto>) => {
     os: s.os,
     now: s.kpi && { cpuPct: s.kpi.cpu.pct, ramPct: pct(s.kpi.mem.used, s.kpi.mem.total), diskPct: pct(s.kpi.disk.used, s.kpi.disk.total) },
     projects: s.projectCount,
-    agentVersion: null as string | null,
+    agentVersion: s.agentVersion,
+    agentUpdateAvailable: s.agentUpdate,
     lastSeenAt: s.lastSeenAt,
   };
 };
@@ -644,9 +647,12 @@ export const TOOLS: Tool[] = [
     name: "server_action",
     title: "Server action",
     description:
-      "check: test the connection and Docker now (updates the status). sync_proxy: push the server's Caddy config again. rekey: install a new panel SSH key, test it, then remove the old one. Servers are added in the panel UI (passwords are never sent through MCP).",
+      "check: test the connection and Docker now (updates the status). sync_proxy: push the server's Caddy config again. rekey: install a new panel SSH key, test it, then remove the old one. restart_docker: restart the Docker daemon on the server. update_agent: update the agent to the panel's version. Servers are added in the panel UI or with create_server_join_token (passwords are never sent through MCP).",
     scope: "admin",
-    input: z.object({ server: z.string().min(1).describe("Server name or id"), action: z.enum(["check", "sync_proxy", "rekey"]) }),
+    input: z.object({
+      server: z.string().min(1).describe("Server name or id"),
+      action: z.enum(["check", "sync_proxy", "rekey", "restart_docker", "update_agent"]),
+    }),
     annotations: { idempotentHint: true },
     run: async ({ server, action }, ctx) => {
       const row = resolveServer(server);
@@ -661,8 +667,32 @@ export const TOOLS: Tool[] = [
         mcpAudit(ctx, "proxy.sync", "server", row.id, { ok: !error });
         return { ok: !error, error };
       }
+      if (action === "restart_docker") {
+        const d = await restartDocker(row.id);
+        mcpAudit(ctx, "server.docker_restart", "server", row.id, { ok: d.ok });
+        return d;
+      }
+      if (action === "update_agent") {
+        const r = await updateAgent(row.id);
+        mcpAudit(ctx, "server.agent_update", "server", row.id, r);
+        return { ok: true, ...r };
+      }
       const dto = await rekeyServer(row.id, actor);
       return { ok: true, status: dto.status };
+    },
+  }),
+  tool({
+    name: "create_server_join_token",
+    title: "Create server join command",
+    description:
+      "One-time command (valid 1 hour) that adds a server through the agent: the user runs it as root on the new server; it installs Docker, the node stack and the agent, which connects out to the panel (works behind NAT). The server then appears in list_servers.",
+    scope: "admin",
+    input: z.object({}),
+    annotations: {},
+    run: async (_a, ctx) => {
+      const t = createJoinToken();
+      mcpAudit(ctx, "server.join_token.create", "join_token", t.id);
+      return { command: installCommand(panelPublicUrl(), t.token), expiresAt: t.expiresAt.toISOString() };
     },
   }),
 ];

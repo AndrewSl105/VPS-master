@@ -7,6 +7,7 @@ import type Docker from "dockerode";
 import { statfsUsage, type DiskUsage, type RawHostStats } from "@panel/shared";
 import { config } from "../config";
 import { run, type RunResult } from "../lib/exec";
+import { removeFilesViaShell } from "./remove-files";
 import { HOST_FILE_ALLOWLIST, type NodeExecOptions, type NodeFs, type NodeTransport, type PtySession } from "./types";
 
 export const DOCKER_SOCKET = process.env.DOCKER_SOCKET ?? "/var/run/docker.sock";
@@ -88,6 +89,7 @@ export class LocalTransport implements NodeTransport {
       if (this.roots.includes(abs)) throw new Error("Refusing to remove a node root");
       await fs.promises.rm(abs, { recursive: !!opts.recursive, force: true });
     },
+    removeFiles: async (dir, files) => removeFilesViaShell((c, a, o) => this.exec(c, a, o), assertInsideRoots(dir, this.roots), files),
     extractTar: async (dir, tar) => {
       const abs = assertInsideRoots(dir, this.roots);
       const res = await this.exec("tar", ["-x", "--no-same-owner", "-C", abs], { input: tar, timeoutMs: 30 * 60_000 });

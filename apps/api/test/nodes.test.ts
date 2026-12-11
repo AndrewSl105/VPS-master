@@ -75,9 +75,9 @@ describe("node registry", () => {
     expect(() => nodes.get("nope")).toThrow(/not found/);
   });
 
-  it("refuses transports this version doesn't have yet", () => {
+  it("refuses an agent server without an enrolled agent", () => {
     db.insert(servers).values({ id: "ag1", name: "agent-one", transport: "agent", dataDir: "/var/lib/panel-node" }).run();
-    expect(() => nodes.get("ag1")).toThrow(/not supported/);
+    expect(() => nodes.get("ag1")).toThrow(/no enrolled agent/);
   });
 
   it("refuses an SSH server that hasn't finished setup", () => {

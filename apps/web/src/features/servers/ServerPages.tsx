@@ -4,7 +4,17 @@ import { ONBOARDING_STEPS, type OnboardingState, type OnboardingStep, type Serve
 import type { ApiError } from "../../api/client";
 import { useGeneralSettings, useProjects, useSudo } from "../../api/hooks";
 import { ServerScope } from "../../api/server-scope";
-import { useAddServer, useHostKeyProbe, useOnboarding, useServer, useServerMutations, useServers, type OnboardingLine } from "../../api/servers";
+import {
+  useAddServer,
+  useCreateJoinToken,
+  useHostKeyProbe,
+  useJoinTokenState,
+  useOnboarding,
+  useServer,
+  useServerMutations,
+  useServers,
+  type OnboardingLine,
+} from "../../api/servers";
 import { cn } from "../../lib/cn";
 import { formatBytes, formatRelative } from "../../lib/format";
 import { Badge, type BadgeTone } from "../../ui/Badge";
@@ -36,6 +46,7 @@ export const STEP_LABEL: Record<OnboardingStep, string> = {
   docker: "Docker",
   dirs: "Directories",
   stack: "Node stack",
+  agent: "Agent",
   ips: "Public IPs",
   verify: "Verify",
   ready: "Ready",
@@ -157,6 +168,12 @@ export function ServerCard({ server: s }: { server: ServerDto }) {
           {s.projectCount} {s.projectCount === 1 ? "project" : "projects"}
         </span>
         {s.os && <span className="truncate">{s.os}</span>}
+        {s.transport === "agent" && s.agentVersion && (
+          <span className={s.agentUpdate ? "text-building-fg" : undefined}>
+            agent {s.agentVersion}
+            {s.agentUpdate ? " · update available" : ""}
+          </span>
+        )}
         {s.transport !== "local" && s.lastSeenAt && <span>seen {formatRelative(s.lastSeenAt)}</span>}
       </div>
     </LinkCard>
@@ -173,6 +190,7 @@ export function AddServerPage() {
   const [auth, setAuth] = useState<"password" | "key">("password");
   const [allowUnsupportedOs, setAllowOs] = useState(false);
   const [allowBusyPorts, setAllowPorts] = useState(false);
+  const [via, setVia] = useState<"ssh" | "agent">("ssh");
   const [error, setError] = useState<ApiError | null>(null);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
   const issue = (path: string) => error?.issues?.find((i) => i.path === path)?.message;
@@ -189,6 +207,7 @@ export function AddServerPage() {
         ...(auth === "password" ? { password: f.password } : { privateKey: f.privateKey, passphrase: f.passphrase || undefined }),
         allowUnsupportedOs,
         allowBusyPorts,
+        transport: via,
       },
       { onSuccess: (s) => navigate(`/servers/${s.id}`), onError: setError },
     );
@@ -222,12 +241,7 @@ export function AddServerPage() {
       </div>
 
       {tab === "agent" ? (
-        <div className="mt-6">
-          <Callout>
-            <Icon name="clock" className="mt-0.5 shrink-0" /> Connecting servers through an agent (for servers behind NAT or with closed SSH) is coming in a later version.
-            Use “IP and password” for now.
-          </Callout>
-        </div>
+        <AgentCommandTab />
       ) : (
         <form onSubmit={submit} className="mt-6 flex flex-col gap-5">
           <p className="text-sm text-muted">
@@ -276,6 +290,23 @@ export function AddServerPage() {
               </Field>
             </>
           )}
+          <fieldset className="flex flex-col gap-2 text-sm">
+            <legend className="mb-2 text-[13px] font-medium">After setup, the panel connects</legend>
+            {(
+              [
+                ["ssh", "Over SSH", "Nothing extra on the server. The server's SSH port must be reachable from the panel."],
+                ["agent", "Through the agent", "A small service on the server connects out to the panel: works behind NAT, faster live metrics. SSH access stays as a fallback."],
+              ] as const
+            ).map(([k, title, desc]) => (
+              <label key={k} className="flex cursor-pointer gap-2.5">
+                <input type="radio" name="via" checked={via === k} onChange={() => setVia(k)} className="mt-1 accent-[var(--fg)]" />
+                <span>
+                  <span className="font-medium">{title}</span>
+                  <span className="block text-[13px] text-muted">{desc}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
           <details className="border-t border-line-soft pt-4 text-sm">
             <summary className="cursor-pointer text-muted">Advanced</summary>
             <div className="mt-4 flex flex-col gap-3">
@@ -300,6 +331,61 @@ export function AddServerPage() {
             </Button>
           </div>
         </form>
+      )}
+    </div>
+  );
+}
+
+/** "Agent command": a one-time install command; waits for the agent to enroll, then opens the server. */
+function AgentCommandTab() {
+  const create = useCreateJoinToken();
+  const navigate = useNavigate();
+  const token = create.data;
+  const state = useJoinTokenState(token?.id);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!token) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [token]);
+  useEffect(() => {
+    if (state.data?.serverId) navigate(`/servers/${state.data.serverId}`);
+  }, [state.data?.serverId, navigate]);
+  const left = token ? Math.max(0, new Date(token.expiresAt).getTime() - now) : 0;
+  const mm = Math.floor(left / 60_000);
+  const ss = String(Math.floor((left % 60_000) / 1000)).padStart(2, "0");
+
+  return (
+    <div className="mt-6 flex flex-col gap-5">
+      <p className="text-sm text-muted">
+        For servers the panel can't reach over SSH (behind NAT, closed port 22). Run one command on the server as root: it installs Docker, the node stack and the
+        agent, which then connects <em>out</em> to this panel. No ports are opened on the server except 80/443 for its domains.
+      </p>
+      {!token ? (
+        <div>
+          <Button variant="primary" loading={create.isPending} onClick={() => create.mutate()}>
+            Generate command
+          </Button>
+          {create.error && <p className="mt-2 text-sm text-failed-fg">{create.error.message}</p>}
+        </div>
+      ) : (
+        <>
+          <CopyField label="Run on the server (as root)" value={token.command} />
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+            {left > 0 ? (
+              <span className="flex items-center gap-2">
+                <span className="inline-block size-3 animate-pulse bg-building-fg" aria-hidden /> Waiting for the agent to connect…
+              </span>
+            ) : (
+              <span className="text-failed-fg">The command expired.</span>
+            )}
+            <span className="font-mono text-xs text-muted tnum">{left > 0 ? `valid for ${mm}:${ss}` : ""}</span>
+            <Button size="sm" onClick={() => create.mutate()}>
+              New command
+            </Button>
+          </div>
+          <p className="text-[13px] text-muted">The command works once. Supported: Ubuntu 22.04/24.04, Debian 12 (amd64 or arm64).</p>
+        </>
       )}
     </div>
   );
@@ -527,6 +613,7 @@ export function ServerLayout() {
           </Callout>
         </div>
       )}
+      {ready && server.status === "online" && server.statusMessage && server.transport !== "local" && <DockerDownBanner server={server} />}
 
       {showOnboarding && (
         <div className="mt-8">
@@ -687,9 +774,11 @@ export function ServerSettingsTab() {
         </form>
       </Section>
 
-      {!local && (
+      {!local && <TransportSection server={server} />}
+
+      {!local && server.hasSshAccess && (
         <Section
-          title="Connection"
+          title={server.transport === "ssh" ? "SSH connection" : "SSH access (fallback)"}
           description={`SSH as ${server.username}@${server.host}:${server.port}${server.useSudo ? " (commands through sudo)" : ""}`}
           aside={
             <Button
@@ -769,6 +858,132 @@ export function ServerSettingsTab() {
       {!local && <ServerDangerZone server={server} />}
       {sudo.dialog}
     </>
+  );
+}
+
+/** The server answers but Docker doesn't (an agent stays online without Docker): say so, offer a restart. */
+function DockerDownBanner({ server }: { server: ServerDto }) {
+  const m = useServerMutations(server.id);
+  const { toast } = useToast();
+  const sudo = useSudoRetry(`Restarting Docker on ${server.name}.`);
+  return (
+    <div className="mt-6">
+      <Callout tone="warn">
+        <Icon name="alert" className="mt-0.5 shrink-0" />
+        <span className="flex flex-1 flex-wrap items-center justify-between gap-3">
+          <span>{server.statusMessage}</span>
+          <Button
+            size="sm"
+            loading={m.restartDocker.isPending}
+            onClick={() =>
+              sudo.run(
+                (onError) =>
+                  m.restartDocker.mutate(undefined, {
+                    onSuccess: (r) => toast(r.ok ? `Docker is running again${r.version ? ` (${r.version})` : ""}` : (r.error ?? "Docker still doesn't answer"), r.ok ? "default" : "error"),
+                    onError,
+                  }),
+                (e) => toast(e.message, "error"),
+              )
+            }
+          >
+            <Icon name="refresh" /> Restart Docker
+          </Button>
+        </span>
+      </Callout>
+      {sudo.dialog}
+    </div>
+  );
+}
+
+/** How the panel reaches the server: SSH or the agent; switching keeps every project running. */
+function TransportSection({ server }: { server: ServerDto }) {
+  const m = useServerMutations(server.id);
+  const { toast } = useToast();
+  const [confirm, setConfirm] = useState<null | "ssh" | "agent">(null);
+  const [removeAgent, setRemoveAgent] = useState(true);
+  const sudo = useSudoRetry("Changing how the panel connects to this server.");
+  const fail = (e: ApiError) => toast(e.message, "error");
+  const doSwitch = (to: "ssh" | "agent") =>
+    sudo.run(
+      (onError) =>
+        m.switchTransport.mutate(
+          { transport: to, removeAgent },
+          {
+            onSuccess: () => {
+              setConfirm(null);
+              toast(to === "agent" ? "The server now uses the agent" : "The server now uses SSH");
+            },
+            onError,
+          },
+        ),
+      fail,
+    );
+
+  return (
+    <Section
+      title="Connection method"
+      description={server.transport === "agent" ? "The agent on the server keeps an outgoing connection to the panel." : "The panel connects to the server over SSH."}
+    >
+      <div className="flex flex-col gap-4 text-sm">
+        <div className="flex flex-wrap items-center gap-3">
+          <TransportBadge transport={server.transport} />
+          {server.transport === "agent" && (
+            <>
+              <span className="font-mono text-xs text-muted">
+                agent {server.agentVersion ?? "?"} · {server.agentConnected ? "connected" : "not connected"}
+              </span>
+              {server.agentUpdate && (
+                <Button
+                  size="sm"
+                  loading={m.updateAgent.isPending}
+                  onClick={() => m.updateAgent.mutate(undefined, { onSuccess: (r) => toast(`Agent updating ${r.from} → ${r.to}; it reconnects in a few seconds`), onError: fail })}
+                >
+                  <Icon name="download" /> Update agent to {server.agentUpdate}
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+        <div>
+          {server.transport === "ssh" ? (
+            <Button size="sm" onClick={() => setConfirm("agent")}>
+              Switch to the agent…
+            </Button>
+          ) : server.hasSshAccess ? (
+            <Button size="sm" onClick={() => setConfirm("ssh")}>
+              Switch to SSH…
+            </Button>
+          ) : (
+            <p className="text-[13px] text-muted">The panel has no SSH access to this server, so it can only use the agent.</p>
+          )}
+        </div>
+      </div>
+      <Modal
+        open={!!confirm}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title={confirm === "agent" ? "Switch to the agent?" : "Switch to SSH?"}
+        description="Projects keep running: containers, files and Caddy stay as they are, only the panel's connection changes."
+        footer={
+          <>
+            <Button onClick={() => setConfirm(null)}>Cancel</Button>
+            <Button variant="primary" loading={m.switchTransport.isPending} onClick={() => confirm && doSwitch(confirm)}>
+              Switch
+            </Button>
+          </>
+        }
+      >
+        {confirm === "agent" ? (
+          <p className="text-sm">
+            The panel installs the agent over SSH (up to a minute) and waits until it connects. The SSH key stays on the server as a fallback.
+          </p>
+        ) : (
+          <label className="flex items-center gap-3 text-sm">
+            <Switch checked={removeAgent} onChange={setRemoveAgent} label="Remove the agent" /> Also remove the agent from the server
+          </label>
+        )}
+      </Modal>
+      {sudo.dialog}
+    </Section>
   );
 }
 

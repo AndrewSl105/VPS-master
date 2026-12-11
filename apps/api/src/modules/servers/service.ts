@@ -20,6 +20,8 @@ import { humanizeSshError, probeHostKey, SshTransport } from "../../nodes/ssh";
 import { containerStats } from "../docker/stats";
 import { generateDeployKey } from "../git/git";
 import { hostSamplers } from "../host/sampler";
+import { agentHub } from "../../nodes/agent/hub";
+import { bundledAgentVersion } from "../agents/routes";
 import { addAuthorizedKey, forgetOnboarding, onboardingJob, removeAuthorizedKey, startOnboarding } from "./onboarding";
 import { NODE_CADDY_ADMIN_DIR, NODE_DATA_DIR, NODE_STACK_PROJECT, nodeDirs } from "./stack";
 
@@ -53,6 +55,13 @@ export function serverDto(row: ServerRow): ServerDto {
     createdAt: row.createdAt.toISOString(),
     projectCount,
     kpi: hostSamplers.kpi(row.id),
+    agentVersion: row.agentVersion,
+    agentUpdate: (() => {
+      const v = row.transport === "agent" ? bundledAgentVersion() : null;
+      return v && row.agentVersion && v !== row.agentVersion ? v : null;
+    })(),
+    agentConnected: !!agentHub.session(row.id),
+    hasSshAccess: !!(row.sshPrivateKeyEnc && row.hostKeyFingerprint),
     onboarding: job && job.state.status !== "done" ? job.snapshot() : null,
   };
 }
@@ -91,11 +100,11 @@ export function addServer(input: unknown, actor: ServerActor, log?: FastifyBaseL
   db.insert(servers)
     .values({ id, name, transport: "ssh", status: "onboarding", host: body.host, port: body.port, username: body.username, dataDir: NODE_DATA_DIR })
     .run();
-  actor("server.add", id, { name, host: body.host, port: body.port, username: body.username, auth: body.password ? "password" : "key" });
+  actor("server.add", id, { name, host: body.host, port: body.port, username: body.username, auth: body.password ? "password" : "key", transport: body.transport });
   startOnboarding(
     id,
     { password: body.password, privateKey: body.privateKey, passphrase: body.passphrase },
-    { allowUnsupportedOs: body.allowUnsupportedOs, allowBusyPorts: body.allowBusyPorts, autoName: !body.name },
+    { allowUnsupportedOs: body.allowUnsupportedOs, allowBusyPorts: body.allowBusyPorts, autoName: !body.name, transport: body.transport },
     "connect",
     log,
   );
@@ -120,7 +129,7 @@ export function retryOnboarding(serverId: string, input: unknown, actor: ServerA
   startOnboarding(
     serverId,
     hasCreds ? { password: body.password, privateKey: body.privateKey, passphrase: body.passphrase } : null,
-    { allowUnsupportedOs: body.allowUnsupportedOs ?? false, allowBusyPorts: body.allowBusyPorts ?? false, autoName: false },
+    { allowUnsupportedOs: body.allowUnsupportedOs ?? false, allowBusyPorts: body.allowBusyPorts ?? false, autoName: false, transport: body.transport ?? prev?.targetTransport ?? "ssh" },
     from,
     log,
   );
@@ -243,6 +252,7 @@ export async function removeServer(serverId: string, input: unknown, actor: Serv
     }
   }
 
+  agentHub.disconnect(row.id);
   hostSamplers.remove(row.id);
   containerStats.remove(row.id);
   invalidateContainerCache(row.id);

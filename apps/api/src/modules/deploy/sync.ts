@@ -17,20 +17,6 @@ export function isSafeRepoPath(p: string): boolean {
   return !p.split("/").some((seg) => seg === ".." || seg === "." || seg === "");
 }
 
-/**
- * Deletes the listed files (stdin, one per line) inside the current directory, skipping any path whose
- * parent directory resolves elsewhere (a symlink left in the tree must not redirect a delete).
- */
-const DELETE_SCRIPT = `root=$(pwd -P)
-while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  d=$(dirname -- "$f")
-  real=$(cd -- "$d" 2>/dev/null && pwd -P) || continue
-  if [ "$d" = "." ]; then want="$root"; else want="$root/$d"; fi
-  [ "$real" = "$want" ] || { echo "skipped (parent is a symlink): $f" >&2; continue; }
-  rm -f -- "$f"
-done`;
-
 export interface SyncResult {
   files: number;
   removed: number;
@@ -81,10 +67,10 @@ export async function syncTree(opts: {
 
   const stale = staleFiles(previous, next).filter(isSafeRepoPath);
   if (stale.length) {
-    const r = await node.exec("sh", ["-c", DELETE_SCRIPT], { cwd: repoDir, input: stale.join("\n") + "\n", signal });
-    if (r.code !== 0) throw new Error(`Removing deleted files failed: ${r.stderr.trim()}`);
-    for (const l of r.stderr.split("\n").filter(Boolean)) log?.(l);
-    log?.(`Removed ${stale.length} file(s) deleted in git`);
+    if (signal?.aborted) throw new Error("Cancelled");
+    const r = await node.fs.removeFiles(repoDir, stale);
+    for (const f of r.skipped) log?.(`skipped (parent is a symlink): ${f}`);
+    log?.(`Removed ${stale.length - r.skipped.length} file(s) deleted in git`);
   }
 
   // git archive → tar on the node. Untracked files are never part of the stream, so they stay.

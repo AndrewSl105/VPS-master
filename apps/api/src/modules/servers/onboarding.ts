@@ -12,6 +12,7 @@ import { caddyPing, syncCaddy } from "../domains/caddy";
 import { parsePublicIpv4, parsePublicIpv6 } from "../domains/dns";
 import { generateDeployKey } from "../git/git";
 import { hostSamplers } from "../host/sampler";
+import { installAgentOverSsh } from "./agent-ops";
 import { NODE_CADDY_ADMIN_DIR, NODE_CADDYFILE, NODE_STACK_PROJECT, nodeBootstrapScript, nodeDirs, nodeStackCompose } from "./stack";
 
 const CONFIRM_TIMEOUT_MS = 10 * 60_000;
@@ -26,6 +27,8 @@ export interface OnboardingOptions {
   allowBusyPorts: boolean;
   /** Name was not given: take the server's hostname. */
   autoName: boolean;
+  /** After setup: keep using SSH, or install the agent and switch to it. */
+  transport?: "ssh" | "agent";
   /** Tests: run only these steps. */
   onlySteps?: OnboardingStep[];
 }
@@ -38,6 +41,10 @@ class StepFailure extends Error {}
  */
 export class OnboardingJob {
   readonly state: OnboardingState;
+  /** How the server is reached once set up. */
+  get targetTransport(): "ssh" | "agent" {
+    return this.opts.transport ?? "ssh";
+  }
   private lines: Extract<OnboardingEvent, { type: "line" }>[] = [];
   private listeners = new Set<(e: OnboardingEvent) => void>();
   private creds: SshAuth | null;
@@ -139,7 +146,10 @@ export class OnboardingJob {
       for (const [i, step] of ONBOARDING_STEPS.entries()) {
         const entry = this.state.steps[i]!;
         // "connect" always runs (it opens the session the other steps use).
-        const skip = (step !== "connect" && i < from) || (this.opts.onlySteps && !this.opts.onlySteps.includes(step));
+        const skip =
+          (step !== "connect" && i < from) ||
+          (this.opts.onlySteps && !this.opts.onlySteps.includes(step)) ||
+          (step === "agent" && this.opts.transport !== "agent");
         if (skip) {
           entry.status = "skipped";
           continue;
@@ -379,6 +389,12 @@ export class OnboardingJob {
       });
     },
 
+    agent: async () => {
+      this.line("Installing the agent (it connects out to the panel; the SSH key stays as a fallback)");
+      await installAgentOverSsh(this.transport(), this.serverId, this.onLine);
+      this.line("The agent is connected");
+    },
+
     ips: async () => {
       const t = this.transport();
       const row = this.row();
@@ -423,7 +439,9 @@ export class OnboardingJob {
     ready: async () => {
       const row = this.row();
       const name = this.opts.autoName && this.facts.hostname ? uniqueName(this.facts.hostname, row.id) : row.name;
-      this.setRow({ status: "online", statusMessage: null, lastSeenAt: new Date(), name });
+      const transport = this.opts.transport === "agent" ? "agent" : row.transport;
+      this.setRow({ status: "online", statusMessage: null, lastSeenAt: new Date(), name, transport });
+      if (transport !== row.transport) await nodes.reset(this.serverId);
       nodes.setStatus(this.serverId, "online");
       hostSamplers.start(this.serverId);
       containerStats.for(this.serverId).start();

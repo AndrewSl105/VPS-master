@@ -1,23 +1,8 @@
 // Pure parsers for Linux host metrics. Input is raw file text (/proc/*) or statfs numbers, so the
 // same code serves the panel (local /host/proc), SSH nodes (`cat` output) and the agent.
 
-export interface DiskUsage {
-  used: number;
-  total: number;
-}
-
-/** Raw host data a node transport returns; parsed by computeHostSample(). */
-export interface RawHostStats {
-  /** unix ms when read */
-  t: number;
-  stat: string;
-  meminfo: string;
-  loadavg: string;
-  /** /proc/1/net/dev (host network namespace), or /proc/net/dev as a fallback. */
-  netDev: string;
-  diskRoot: DiskUsage;
-  diskDocker: DiskUsage;
-}
+// DiskUsage and RawHostStats are part of the agent protocol (generated from proto/agent-protocol.schema.json).
+import type { DiskUsage, RawHostStats } from "./agent-protocol.gen";
 
 export interface CpuTimes {
   idle: number;
@@ -145,7 +130,13 @@ const round1 = (n: number) => Math.round(n * 10) / 10;
  * Turn a raw reading into a sample, using `prev` for deltas. Returns the sample and the state for the
  * next call. The first reading has no deltas (CPU/network are 0).
  */
-export function computeHostSample(raw: RawHostStats, prev: HostSampleState): { sample: HostSample; state: HostSampleState; first: boolean } {
+export function computeHostSample(
+  raw: RawHostStats,
+  prev: HostSampleState,
+): { sample: HostSample; state: HostSampleState; first: boolean; duplicate: boolean } {
+  // The same reading twice (an agent's pushed sample read again before the next push) has no deltas:
+  // publishing it would show 0% CPU and 0 B/s. The caller skips it.
+  const duplicate = !!prev.net && prev.net.t === raw.t;
   const cpu = parseCpuTimes(raw.stat);
   let cpuPct = 0;
   let perCore: number[] = [];
@@ -165,8 +156,10 @@ export function computeHostSample(raw: RawHostStats, prev: HostSampleState): { s
       txBps = Math.max(0, (net.tx - prev.net.tx) / dt);
     }
   }
+  if (duplicate) return { first, duplicate, state: prev, sample: undefined as unknown as HostSample };
   return {
     first,
+    duplicate,
     state: { cpu, net: { ...net, t: raw.t } },
     sample: {
       t: raw.t,

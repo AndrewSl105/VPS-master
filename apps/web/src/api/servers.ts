@@ -63,11 +63,39 @@ export function useServerMutations(id: string) {
       mutationFn: (fingerprint) => api(`${base}/host-key/accept`, { method: "POST", body: { fingerprint } }),
       onSuccess: inv,
     }),
+    switchTransport: useMutation<ServerDto, ApiError, { transport: "ssh" | "agent"; removeAgent?: boolean }>({
+      mutationFn: (body) => api(`${base}/transport`, { method: "POST", body }),
+      onSuccess: inv,
+    }),
+    restartDocker: useMutation<{ ok: boolean; version?: string; error?: string }, ApiError, void>({
+      mutationFn: () => api(`${base}/docker/restart`, { method: "POST" }),
+      onSuccess: inv,
+    }),
+    updateAgent: useMutation<{ from: string; to: string }, ApiError, void>({
+      mutationFn: () => api(`${base}/agent/update`, { method: "POST" }),
+      onSuccess: inv,
+    }),
     remove: useMutation<{ ok: boolean; warnings: string[] }, ApiError, { confirmName: string; mode: "detach" | "purge"; removeVolumes: boolean }>({
       mutationFn: (body) => api(base, { method: "DELETE", body }),
       onSuccess: inv,
     }),
   };
+}
+
+export function useCreateJoinToken() {
+  return useMutation<{ id: string; command: string; expiresAt: string }, ApiError, void>({
+    mutationFn: () => api("/servers/join-tokens", { method: "POST" }),
+  });
+}
+
+/** Poll a join token until an agent used it (then serverId is set). */
+export function useJoinTokenState(id: string | undefined) {
+  return useQuery({
+    queryKey: ["join-token", id],
+    queryFn: () => api<{ id: string; usedAt: string | null; serverId: string | null; expiresAt: string }>(`/servers/join-tokens/${enc(id!)}`),
+    enabled: !!id,
+    refetchInterval: (q) => (q.state.data?.serverId ? false : 2000),
+  });
 }
 
 export function useHostKeyProbe(id: string, enabled: boolean) {

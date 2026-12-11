@@ -1,0 +1,17 @@
+{
+  "description": "Reference binary frames. Both packages/shared (TypeScript) and agent/internal/mux (Go) encode `channel`/`type`/`payloadHex` and must produce exactly `frameHex`, and decode `frameHex` back.",
+  "frames": [
+    { "name": "data on channel 1", "channel": 1, "type": 2, "payloadHex": "68656c6c6f", "frameHex": "000000010268656c6c6f" },
+    { "name": "end, empty payload", "channel": 7, "type": 3, "payloadHex": "", "frameHex": "0000000703" },
+    { "name": "error message", "channel": 42, "type": 4, "payloadHex": "626f6f6d", "frameHex": "0000002a04626f6f6d" },
+    { "name": "credit 1 MiB, high channel id", "channel": 4294967295, "type": 7, "payloadHex": "00100000", "frameHex": "ffffffff0700100000" },
+    { "name": "exit json", "channel": 3, "type": 8, "payloadHex": "7b22636f6465223a307d", "frameHex": "00000003087b22636f6465223a307d" },
+    { "name": "stderr", "channel": 256, "type": 9, "payloadHex": "6f6f7073", "frameHex": "00000100096f6f7073" },
+    { "name": "resize json", "channel": 5, "type": 5, "payloadHex": "7b22636f6c73223a38302c22726f7773223a32347d", "frameHex": "00000005057b22636f6c73223a38302c22726f7773223a32347d" },
+    { "name": "signal TERM", "channel": 9, "type": 6, "payloadHex": "5445524d", "frameHex": "00000009065445524d" }
+  ],
+  "invalid": [
+    { "name": "too short", "frameHex": "00000001" },
+    { "name": "unknown type", "frameHex": "00000001ff" }
+  ]
+}

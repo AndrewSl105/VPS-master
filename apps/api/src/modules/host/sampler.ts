@@ -64,7 +64,8 @@ class HostSampler {
     this.busy = true;
     try {
       const raw = await nodes.get(this.serverId).readHostStats({ dockerRoot: this.dockerRoot });
-      const { sample, state, first } = computeHostSample(raw, this.state);
+      const { sample, state, first, duplicate } = computeHostSample(raw, this.state);
+      if (duplicate) return; // agent: no new push since the last tick
       this.state = state;
       // The first sample has no deltas; don't publish zero CPU/network.
       if (first || this.stopped) return;
@@ -124,10 +125,10 @@ class HostSamplers {
     return s;
   }
 
-  /** Start sampling a node: every 5 s locally, every 10 s over SSH (one remote command per tick). */
+  /** Start sampling a node: every 5 s locally and via the agent (pushed), every 10 s over SSH (one remote command per tick). */
   start(serverId: string) {
-    const local = nodes.server(serverId).transport === "local";
-    this.for(serverId).start(local ? 5000 : 10_000);
+    const ssh = nodes.server(serverId).transport === "ssh";
+    this.for(serverId).start(ssh ? 10_000 : 5000);
   }
 
   /** Start sampling every provisioned node. */

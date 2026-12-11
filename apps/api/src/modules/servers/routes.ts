@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { acceptHostKeySchema, confirmHostKeySchema, type OnboardingEvent } from "@panel/shared";
+import { acceptHostKeySchema, confirmHostKeySchema, switchTransportSchema, type OnboardingEvent } from "@panel/shared";
+import { restartDocker, switchTransport, updateAgent } from "./agent-ops";
 import { audit } from "../../lib/audit";
 import { HttpError } from "../../lib/errors";
 import { nodes } from "../../nodes/registry";
@@ -71,6 +72,29 @@ export async function serverRoutes(app: FastifyInstance) {
   });
 
   app.get<P>("/servers/:serverId/host-key", async (req) => probeServerHostKey(req.params.serverId));
+
+  // ── transport, agent, docker ──
+  app.post<P>("/servers/:serverId/transport", async (req) => {
+    requireSudo(req, "Confirm your password to change how the panel connects to this server");
+    const body = switchTransportSchema.parse(req.body);
+    const from = nodes.server(req.params.serverId).transport;
+    const r = await switchTransport(req.params.serverId, body.transport, { removeAgent: body.removeAgent });
+    if (r.changed) audit(req, { action: "server.transport_change", targetType: "server", targetId: req.params.serverId, meta: { from, to: body.transport, removeAgent: body.removeAgent } });
+    return serverDto(nodes.server(req.params.serverId));
+  });
+
+  app.post<P>("/servers/:serverId/docker/restart", async (req) => {
+    requireSudo(req, "Confirm your password to restart Docker on the server");
+    const status = await restartDocker(req.params.serverId);
+    audit(req, { action: "server.docker_restart", targetType: "server", targetId: req.params.serverId, meta: { ok: status.ok } });
+    return status;
+  });
+
+  app.post<P>("/servers/:serverId/agent/update", async (req) => {
+    const r = await updateAgent(req.params.serverId);
+    audit(req, { action: "server.agent_update", targetType: "server", targetId: req.params.serverId, meta: r });
+    return r;
+  });
 
   app.post<P>("/servers/:serverId/host-key/accept", async (req) => {
     requireSudo(req, "Confirm your password to accept a new host key");

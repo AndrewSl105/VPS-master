@@ -36,6 +36,11 @@ export interface NodeFs {
   rm(path: string, opts?: { recursive?: boolean }): Promise<void>;
   /** Extract a tar stream into dir. */
   extractTar(dir: string, tar: NodeJS.ReadableStream): Promise<void>;
+  /**
+   * Delete repo-relative files under dir, skipping any whose parent directory resolves elsewhere
+   * (a symlink must never redirect a delete). Returns how many were removed and which were skipped.
+   */
+  removeFiles(dir: string, files: string[]): Promise<{ removed: number; skipped: string[] }>;
 }
 
 /**

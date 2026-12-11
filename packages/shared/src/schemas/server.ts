@@ -11,7 +11,7 @@ export const serverNameSchema = z
   .max(60)
   .regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]*$/, "Letters, digits, space, . _ -");
 
-export const ONBOARDING_STEPS = ["connect", "inspect", "ports", "key", "docker", "dirs", "stack", "ips", "verify", "ready"] as const;
+export const ONBOARDING_STEPS = ["connect", "inspect", "ports", "key", "docker", "dirs", "stack", "agent", "ips", "verify", "ready"] as const;
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
 
 /** Start onboarding over SSH. Exactly one of password / privateKey. Never stored. */
@@ -34,6 +34,8 @@ export const addServerSchema = z
     allowUnsupportedOs: z.boolean().default(false),
     /** Continue although ports 80/443 are taken (the server then can't serve domains). */
     allowBusyPorts: z.boolean().default(false),
+    /** How the panel reaches the server afterwards: SSH, or install the agent (outgoing connection). */
+    transport: z.enum(["ssh", "agent"]).default("ssh"),
   })
   .refine((v) => !!v.password !== !!v.privateKey, { message: "Enter a password or a private key", path: ["password"] });
 export type AddServerInput = z.input<typeof addServerSchema>;
@@ -48,6 +50,13 @@ export const retryOnboardingSchema = z.object({
   passphrase: z.string().max(1024).optional(),
   allowUnsupportedOs: z.boolean().optional(),
   allowBusyPorts: z.boolean().optional(),
+  transport: z.enum(["ssh", "agent"]).optional(),
+});
+
+export const switchTransportSchema = z.object({
+  transport: z.enum(["ssh", "agent"]),
+  /** agent → ssh: also uninstall the agent from the server. */
+  removeAgent: z.boolean().default(true),
 });
 
 const ipOrNull = z
@@ -97,6 +106,13 @@ export interface ServerDto {
   createdAt: string;
   projectCount: number;
   kpi: HostKpi | null;
+  agentVersion: string | null;
+  /** Agent version this panel ships, when the server runs an older one. */
+  agentUpdate: string | null;
+  /** The agent's connection is up right now. */
+  agentConnected: boolean;
+  /** The panel has an SSH key for this server (SSH transport, or fallback for the agent). */
+  hasSshAccess: boolean;
   /** Present while onboarding runs or after it failed. */
   onboarding: OnboardingState | null;
 }

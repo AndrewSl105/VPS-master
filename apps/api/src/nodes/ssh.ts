@@ -7,6 +7,7 @@ import { parseDfBytes } from "@panel/shared";
 import type { RunResult } from "../lib/exec";
 import { shellJoin, shellQuote } from "../lib/shell";
 import { assertInsideRoots } from "./local";
+import { removeFilesViaShell } from "./remove-files";
 import { HOST_FILE_ALLOWLIST, type NodeExecOptions, type NodeFs, type NodeStatus, type NodeTransport, type PtySession } from "./types";
 
 // ───────────── Host keys ─────────────
@@ -492,6 +493,7 @@ export class SshTransport implements NodeTransport {
       if (this.roots.includes(abs)) throw new Error("Refusing to remove a node root");
       await this.ok("rm", [opts.recursive ? "-rf" : "-f", "--", abs]);
     },
+    removeFiles: async (dir, files) => removeFilesViaShell((c, a, o) => this.exec(c, a, o), this.inRoot(dir), files),
     extractTar: async (dir, tar) => {
       await this.ok("tar", ["-x", "--no-same-owner", "-C", this.inRoot(dir)], { input: tar, timeoutMs: 30 * 60_000 });
     },

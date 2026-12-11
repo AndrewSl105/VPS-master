@@ -46,6 +46,7 @@ const TOOLS: { name: string; scope: ApiTokenScope }[] = [
   { name: "remove_domain", scope: "admin" },
   { name: "sync_proxy", scope: "admin" },
   { name: "server_action", scope: "admin" },
+  { name: "create_server_join_token", scope: "admin" },
 ];
 
 export function ApiPage() {

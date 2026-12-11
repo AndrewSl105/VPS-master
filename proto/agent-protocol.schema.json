@@ -1,0 +1,282 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "panel agent protocol",
+  "description": "Single source of truth for the panel <-> panel-agent WebSocket protocol. `pnpm proto:gen` generates TypeScript (packages/shared/src/agent-protocol.gen.ts) and Go (agent/internal/proto/proto.gen.go) from this file; `pnpm check` fails if they are stale. Text frames carry the JSON messages below; binary frames are `[u32 channelId BE][u8 frameType][payload]` (see FrameType).",
+  "x-constants": {
+    "PROTOCOL_VERSION": 1,
+    "AUTH_TIMEOUT_MS": 10000,
+    "PING_INTERVAL_MS": 15000,
+    "MISSED_PINGS_OFFLINE": 3,
+    "CHANNEL_WINDOW_BYTES": 1048576,
+    "MAX_FRAME_PAYLOAD_BYTES": 65536
+  },
+  "x-enums": {
+    "FrameType": {
+      "description": "Type byte of a binary channel frame.",
+      "values": {
+        "Data": 2,
+        "End": 3,
+        "Error": 4,
+        "Resize": 5,
+        "Signal": 6,
+        "Credit": 7,
+        "Exit": 8,
+        "Stderr": 9
+      }
+    }
+  },
+  "definitions": {
+    "Challenge": {
+      "description": "Panel -> agent, first message on a connection. The agent signs the decoded nonce with its ed25519 key.",
+      "type": "object",
+      "required": ["type", "nonce"],
+      "properties": {
+        "type": { "const": "challenge" },
+        "nonce": { "type": "string", "description": "base64, 32 random bytes" }
+      }
+    },
+    "Auth": {
+      "description": "Agent -> panel answer to the challenge, with the agent's facts.",
+      "type": "object",
+      "required": ["type", "serverId", "signature", "protocol", "agentVersion", "hostname", "os", "arch"],
+      "properties": {
+        "type": { "const": "auth" },
+        "serverId": { "type": "string" },
+        "signature": { "type": "string", "description": "base64 ed25519 signature of the nonce bytes" },
+        "protocol": { "type": "integer" },
+        "agentVersion": { "type": "string" },
+        "hostname": { "type": "string" },
+        "os": { "type": "string" },
+        "arch": { "type": "string" },
+        "capabilities": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "Welcome": {
+      "description": "Panel -> agent after a valid signature.",
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "welcome" },
+        "latestAgentVersion": { "type": "string" }
+      }
+    },
+    "Ping": {
+      "type": "object",
+      "required": ["type", "t"],
+      "properties": { "type": { "const": "ping" }, "t": { "type": "integer" } }
+    },
+    "Pong": {
+      "type": "object",
+      "required": ["type", "t"],
+      "properties": { "type": { "const": "pong" }, "t": { "type": "integer" } }
+    },
+    "RpcRequest": {
+      "description": "Panel -> agent.",
+      "type": "object",
+      "required": ["type", "id", "method"],
+      "properties": {
+        "type": { "const": "rpc.req" },
+        "id": { "type": "integer" },
+        "method": { "type": "string" },
+        "params": { "type": "object" }
+      }
+    },
+    "RpcError": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "description": "not_allowed | outside_roots | not_found | bad_request | failed" },
+        "message": { "type": "string" }
+      }
+    },
+    "RpcResponse": {
+      "description": "Agent -> panel. Exactly one of result / error.",
+      "type": "object",
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "const": "rpc.res" },
+        "id": { "type": "integer" },
+        "result": { "type": "object" },
+        "error": { "$ref": "#/definitions/RpcError" }
+      }
+    },
+    "Event": {
+      "description": "Agent -> panel push: host.sample (RawHostStats), docker.event (DockerEvent), docker.status (DockerStatus).",
+      "type": "object",
+      "required": ["type", "name"],
+      "properties": {
+        "type": { "const": "event" },
+        "name": { "type": "string" },
+        "data": { "type": "object" }
+      }
+    },
+    "DiskUsage": {
+      "type": "object",
+      "required": ["used", "total"],
+      "properties": { "used": { "type": "integer" }, "total": { "type": "integer" } }
+    },
+    "RawHostStats": {
+      "description": "Raw /proc text + disk usage; parsed by the panel (packages/shared/src/host-stats.ts).",
+      "type": "object",
+      "required": ["t", "stat", "meminfo", "loadavg", "netDev", "diskRoot", "diskDocker"],
+      "properties": {
+        "t": { "type": "integer" },
+        "stat": { "type": "string" },
+        "meminfo": { "type": "string" },
+        "loadavg": { "type": "string" },
+        "netDev": { "type": "string" },
+        "diskRoot": { "$ref": "#/definitions/DiskUsage" },
+        "diskDocker": { "$ref": "#/definitions/DiskUsage" }
+      }
+    },
+    "DockerStatus": {
+      "type": "object",
+      "required": ["ok"],
+      "properties": { "ok": { "type": "boolean" }, "version": { "type": "string" }, "error": { "type": "string" } }
+    },
+    "DockerEvent": {
+      "type": "object",
+      "required": ["kind", "action", "id"],
+      "properties": {
+        "kind": { "type": "string" },
+        "action": { "type": "string" },
+        "id": { "type": "string" },
+        "project": { "type": "string" }
+      }
+    },
+    "ExecStartParams": {
+      "description": "rpc exec.start. stdout/stderr flow on `channel` (Data / Stderr frames), then an Exit frame. stdin: Data frames from the panel, End to close.",
+      "type": "object",
+      "required": ["channel", "cmd", "args"],
+      "properties": {
+        "channel": { "type": "integer" },
+        "cmd": { "type": "string" },
+        "args": { "type": "array", "items": { "type": "string" } },
+        "cwd": { "type": "string" },
+        "env": { "type": "object", "additionalProperties": { "type": "string" } },
+        "stdin": { "type": "boolean" },
+        "timeoutMs": { "type": "integer" }
+      }
+    },
+    "ExecExit": {
+      "description": "Payload (JSON) of an Exit frame.",
+      "type": "object",
+      "required": ["code"],
+      "properties": { "code": { "type": "integer" }, "signal": { "type": "string" }, "error": { "type": "string" } }
+    },
+    "PathParams": {
+      "description": "rpc fs.read / fs.exists / host.readFile.",
+      "type": "object",
+      "required": ["path"],
+      "properties": { "path": { "type": "string" } }
+    },
+    "FsReadResult": {
+      "type": "object",
+      "required": ["data"],
+      "properties": { "data": { "type": "string", "description": "base64" } }
+    },
+    "FsWriteParams": {
+      "type": "object",
+      "required": ["path", "data", "mode"],
+      "properties": { "path": { "type": "string" }, "data": { "type": "string", "description": "base64" }, "mode": { "type": "integer" } }
+    },
+    "FsExistsResult": {
+      "type": "object",
+      "required": ["exists"],
+      "properties": { "exists": { "type": "boolean" } }
+    },
+    "FsMkdirParams": {
+      "type": "object",
+      "required": ["path", "mode"],
+      "properties": { "path": { "type": "string" }, "mode": { "type": "integer" } }
+    },
+    "FsRmParams": {
+      "type": "object",
+      "required": ["path"],
+      "properties": { "path": { "type": "string" }, "recursive": { "type": "boolean" } }
+    },
+    "FsRemoveFilesParams": {
+      "description": "Delete repo-relative files under dir; skips paths whose parent resolves elsewhere (symlinks).",
+      "type": "object",
+      "required": ["dir", "files"],
+      "properties": { "dir": { "type": "string" }, "files": { "type": "array", "items": { "type": "string" } } }
+    },
+    "FsRemoveFilesResult": {
+      "type": "object",
+      "required": ["removed", "skipped"],
+      "properties": {
+        "removed": { "type": "integer" },
+        "skipped": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "FsExtractTarParams": {
+      "description": "rpc fs.extractTar: the tar stream arrives on `channel`; the response comes after extraction finished.",
+      "type": "object",
+      "required": ["channel", "dir"],
+      "properties": { "channel": { "type": "integer" }, "dir": { "type": "string" } }
+    },
+    "HostReadFileResult": {
+      "type": "object",
+      "properties": { "text": { "type": ["string", "null"] } }
+    },
+    "HostStatsParams": {
+      "type": "object",
+      "properties": { "dockerRoot": { "type": "string" } }
+    },
+    "SocketOpenParams": {
+      "description": "rpc socket.open: raw bytes both ways on `channel`.",
+      "type": "object",
+      "required": ["channel", "target"],
+      "properties": { "channel": { "type": "integer" }, "target": { "enum": ["docker", "caddy-admin"] } }
+    },
+    "PtyOpenParams": {
+      "description": "rpc pty.open: terminal bytes both ways on `channel`; Resize frames carry PtySize.",
+      "type": "object",
+      "required": ["channel", "cols", "rows"],
+      "properties": { "channel": { "type": "integer" }, "cols": { "type": "integer" }, "rows": { "type": "integer" } }
+    },
+    "PtySize": {
+      "type": "object",
+      "required": ["cols", "rows"],
+      "properties": { "cols": { "type": "integer" }, "rows": { "type": "integer" } }
+    },
+    "AgentInfo": {
+      "description": "rpc agent.info result.",
+      "type": "object",
+      "required": ["version", "protocol", "os", "arch", "uptimeSec", "rssBytes"],
+      "properties": {
+        "version": { "type": "string" },
+        "protocol": { "type": "integer" },
+        "os": { "type": "string" },
+        "arch": { "type": "string" },
+        "uptimeSec": { "type": "integer" },
+        "rssBytes": { "type": "integer" },
+        "docker": { "$ref": "#/definitions/DockerStatus" }
+      }
+    },
+    "AgentUpdateParams": {
+      "description": "rpc agent.update: download, verify against SHA256SUMS, swap atomically, restart. Result comes before the restart.",
+      "type": "object",
+      "required": ["version", "binaryUrl", "sumsUrl"],
+      "properties": { "version": { "type": "string" }, "binaryUrl": { "type": "string" }, "sumsUrl": { "type": "string" } }
+    },
+    "EnrollRequest": {
+      "description": "POST /agent/enroll body.",
+      "type": "object",
+      "required": ["joinToken", "publicKey", "hostname", "os", "arch", "agentVersion"],
+      "properties": {
+        "joinToken": { "type": "string" },
+        "publicKey": { "type": "string", "description": "base64 raw ed25519 public key (32 bytes)" },
+        "hostname": { "type": "string" },
+        "os": { "type": "string" },
+        "arch": { "type": "string" },
+        "agentVersion": { "type": "string" }
+      }
+    },
+    "EnrollResponse": {
+      "type": "object",
+      "required": ["serverId", "connectUrl"],
+      "properties": { "serverId": { "type": "string" }, "connectUrl": { "type": "string" } }
+    }
+  }
+}

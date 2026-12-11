@@ -9,6 +9,7 @@ import { HttpError } from "../lib/errors";
 import { CADDY_SOCKET, DOCKER_SOCKET, LocalTransport } from "./local";
 import { panelRunDir, SocketProxy } from "./socket-proxy";
 import { HostKeyMismatchError, SshTransport } from "./ssh";
+import { AgentTransport } from "./agent/transport";
 import type { NodeStatus, NodeTransport } from "./types";
 
 /** Id of the node the panel runs on (created by migration 0005). */
@@ -74,7 +75,10 @@ class NodeRegistry {
         dataDir: row.dataDir,
         onStatus: (status, message) => this.setStatus(row.id, status, message),
       });
-    } else throw new HttpError(501, "transport_unsupported", `The "${row.transport}" transport is not supported in this version yet`);
+    } else if (row.transport === "agent") {
+      if (!row.agentPublicKey) throw new HttpError(409, "server_not_ready", `Server "${row.name}" has no enrolled agent yet`);
+      t = new AgentTransport(row.id, row.dataDir);
+    } else throw new HttpError(501, "transport_unsupported", `The "${row.transport}" transport is not supported`);
     this.transports.set(serverId, t);
     return t;
   }
@@ -172,9 +176,11 @@ class NodeRegistry {
   /** Ping one node; updates its status. */
   async check(serverId: string, log?: FastifyBaseLogger): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
     try {
-      const r = (await this.get(serverId).ping()) as { ok: boolean; latencyMs: number; error?: string };
-      this.setStatus(serverId, r.ok ? "online" : "offline", r.ok ? null : (r.error ?? "Docker is not reachable"));
-      return r;
+      const r = (await this.get(serverId).ping()) as { ok: boolean; latencyMs: number; error?: string; docker?: { ok: boolean; error?: string } };
+      // An agent can be online while Docker is stopped: online, with the reason as the message.
+      const dockerDown = r.ok && r.docker && !r.docker.ok ? (r.docker.error ?? "Docker is not running") : null;
+      this.setStatus(serverId, r.ok ? "online" : "offline", r.ok ? dockerDown : (r.error ?? "Docker is not reachable"));
+      return { ...r, error: r.error ?? dockerDown ?? undefined };
     } catch (err) {
       if (err instanceof HostKeyMismatchError) this.setStatus(serverId, "host_key_mismatch", err.message);
       else {

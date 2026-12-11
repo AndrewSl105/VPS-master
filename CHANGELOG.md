@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.12.0 — Agent
+
+Servers can now be connected through **panel-agent**, a small Go service on the server that connects *out* to the
+panel: servers behind NAT or with SSH closed, live metrics pushed every 5 s, automatic reconnects.
+
+- **Add server → Agent command**: a one-time command (valid 1 h) to run as root on the server. It installs Docker, the node stack and the agent (binary checked against SHA256SUMS), enrolls it and starts it as a systemd service. The page waits and opens the server once it's connected. MCP: `create_server_join_token`.
+- **"IP and password" can end with the agent** (setup step "Agent"); the panel's SSH key stays as a fallback.
+- **Switch SSH ↔ agent** in a server's settings, without restarting projects (same containers, files and Caddy).
+- **Security**: the panel keeps only the agent's public key; every connection signs a fresh nonce (ed25519); join tokens are one-time and stored hashed. The agent runs only allowlisted commands (`docker`, `tar`, `cat`, `df`, `ss`, `ip`, `ufw`, fixed scripts, `systemctl … docker`), touches files only in `/var/lib/panel-node` and `/etc/panel-node` (symlink-safe, safe tar extraction), and listens on no port.
+- **Docker down ≠ server down**: with the agent, a server stays online when Docker stops; the server page says so and offers **Restart Docker** (also for SSH servers; MCP `server_action restart_docker`).
+- **Agent updates**: the server card shows the agent version and "update available"; **Update agent** downloads the new binary, verifies its checksum and swaps it atomically; systemd rolls back to the previous binary if the new one keeps failing. MCP `server_action update_agent`.
+- **One protocol definition** (`proto/agent-protocol.schema.json`) generates the TypeScript and Go types (`pnpm proto:gen`; `pnpm check` fails when they're stale); binary frames are checked against shared fixtures by both languages.
+- Tests: the real Go agent against the panel (enroll, forged signature refused, RPC, flow control with 3 MB through a 1 MB window, cancellation, file roots on both sides, deploy sync through the agent, Docker socket, PTY, Docker down, idle RSS < 25 MB, reconnect); Go `go test -race` for framing, flow control, allowlist, process-group kill, file roots, tar safety, self-update checksums.
+- The Docker image builds the agent in a Go stage and serves it at `/node/agent/<version>/…` and `/node/install.sh`.
+
 ## 0.11.0 — Multiple servers (SSH)
 
 Deploy to more servers than the one the panel runs on: add a server by IP and root password, and the panel sets it up and

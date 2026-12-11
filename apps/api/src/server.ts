@@ -19,6 +19,8 @@ import { githubRoutes } from "./modules/github/routes";
 import { hostSamplers } from "./modules/host/sampler";
 import { nodes } from "./nodes/registry";
 import { serverRoutes, serverWsRoutes } from "./modules/servers/routes";
+import { agentApiRoutes, agentPublicRoutes } from "./modules/agents/routes";
+import { startAgentBridge } from "./nodes/agent/bridge";
 import { markInterruptedOnboardings } from "./modules/servers/onboarding";
 import { projectRoutes } from "./modules/projects/routes";
 import { webhookRoutes } from "./modules/webhooks/routes";
@@ -84,7 +86,8 @@ async function main() {
 
   await app.register(cookie, { secret: config.SESSION_SECRET });
   await app.register(rateLimit, { global: false });
-  await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
+  // Agent RPC results (fs.read of a deploy manifest, base64; the agent caps reads at 4 MB) can exceed 1 MB.
+  await app.register(websocket, { options: { maxPayload: 8 * 1024 * 1024 } });
   registerSecurityHeaders(app);
   registerAuth(app);
 
@@ -96,7 +99,9 @@ async function main() {
   await app.register(githubRoutes, { prefix: "/api" });
   await app.register(webhookRoutes, { prefix: "/api" });
   await app.register(deployRoutes, { prefix: "/api" });
+  await app.register(agentApiRoutes, { prefix: "/api" }); // before serverRoutes: /servers/join-tokens
   await app.register(serverRoutes, { prefix: "/api" });
+  await app.register(agentPublicRoutes); // /agent/enroll, /agent/connect (WS), /node/install.sh, /node/agent/*
   await app.register(serverWsRoutes); // /ws/servers/:serverId/onboarding
   await app.register(dockerRoutes, { prefix: "/api/servers/:serverId" });
   await app.register(dockerRoutes, { prefix: "/api" }); // deprecated aliases for the local server
@@ -116,6 +121,7 @@ async function main() {
   deployQueue.setLogger(app.log);
   deployQueue.recover();
   markInterruptedOnboardings();
+  startAgentBridge(app.log);
   nodes.startHealthLoop(app.log);
   hostSamplers.startAll();
   containerStats.startAll();

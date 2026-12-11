@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { computeHostSample, parseCpuTimes, parseDfBytes, parseLoadavg, parseMeminfo, parseNetDev, statfsUsage, type RawHostStats } from "./host-stats";
+import { computeHostSample, parseCpuTimes, parseDfBytes, parseLoadavg, parseMeminfo, parseNetDev, statfsUsage } from "./host-stats";
+import type { RawHostStats } from "./agent-protocol.gen";
 
 // Real samples from an Ubuntu 24.04 VPS (2 vCPU).
 const STAT_A = `cpu  10132153 290696 3084719 46828483 16683 0 25195 0 0 0
@@ -84,5 +85,14 @@ describe("host-stats parsers", () => {
     expect(b.sample.netRxBps).toBe(100000);
     expect(b.sample.load).toEqual([1, 2, 3]);
     expect(b.sample.diskDockerTotal).toBe(4);
+  });
+
+  it("flags the same reading seen twice instead of producing a 0% sample", () => {
+    const raw = { t: 1000, stat: STAT_A, netDev: NETDEV, meminfo: MEMINFO, loadavg: "1 2 3", diskRoot: { used: 1, total: 2 }, diskDocker: { used: 1, total: 2 } };
+    const a = computeHostSample(raw, { cpu: null, net: null });
+    const again = computeHostSample(raw, a.state);
+    expect(again.duplicate).toBe(true);
+    expect(again.state).toBe(a.state);
+    expect(computeHostSample({ ...raw, t: 6000, stat: STAT_B }, again.state).duplicate).toBe(false);
   });
 });

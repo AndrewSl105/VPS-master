@@ -45,7 +45,7 @@ describe("MCP server tools", () => {
       expect(tools.find((x) => x.name === t)!.inputSchema!.properties).toHaveProperty("server");
     }
     const admin = (await rpc(adminTok, "tools/list")).result!.tools!.map((t) => t.name);
-    expect(admin).toEqual(expect.arrayContaining(["server_action", "run_cleanup"]));
+    expect(admin).toEqual(expect.arrayContaining(["server_action", "run_cleanup", "create_server_join_token"]));
     expect(admin.some((n) => /password|add_server/.test(n))).toBe(false); // passwords never go through MCP
   });
 
@@ -76,6 +76,15 @@ describe("MCP server tools", () => {
     expect(s).toMatchObject({ name: "berlin-1", transport: "ssh", projects: [{ name: "Berlin App", slug: "berlin-app" }] });
     const projectsList = data(await call(readTok, "list_projects"));
     expect(projectsList.find((p: { slug: string }) => p.slug === "berlin-app")).toMatchObject({ server: "berlin-1", health: "unknown" });
+  });
+
+  it("create_server_join_token returns a one-time install command (token hashed in the DB)", async () => {
+    const r = data(await call(adminTok, "create_server_join_token"));
+    expect(r.command).toMatch(/^curl -fsSL https:\/\/panel\.example\.com\/node\/install\.sh \| sudo bash -s -- --join pnj_\S+$/);
+    const token = /--join (\S+)/.exec(r.command)![1]!;
+    const { serverJoinTokens } = await import("../src/db/schema");
+    expect(JSON.stringify(db.select().from(serverJoinTokens).all())).not.toContain(token);
+    expect((await call(readTok, "create_server_join_token")).result!.isError).toBe(true);
   });
 
   it("server_action is admin-only and audited", async () => {
