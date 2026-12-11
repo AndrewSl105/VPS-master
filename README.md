@@ -67,6 +67,14 @@ ports. Servers can be switched between SSH and the agent at any time without res
 Backups stay the same: `panel.db` + `.env.panel` hold everything needed, including the servers' SSH keys (encrypted).
 Details and design decisions: [docs/MULTI_SERVER.md](docs/MULTI_SERVER.md).
 
+## Backups
+
+**Settings → Backups**: connect S3-compatible storage and create the **backup key** (shown once: without it the panel
+backups can't be restored). The panel backs up its own state (panel.db + .env.panel, age-encrypted) on a schedule.
+Project data is backed up per project (**Project → Backups**: volumes, ./data, PostgreSQL dumps) **on its server** with
+restic, straight to S3; it never passes through the panel. Restore the panel with `sudo ./install.sh --restore <file>`
+(or `--restore-latest`).
+
 ## Terminal
 
 Sidebar → **Terminal** opens shells in tabs or separate windows: inside any running container, or a **root shell on the

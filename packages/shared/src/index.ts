@@ -9,3 +9,4 @@ export * from "./host-stats";
 export * from "./schemas/server";
 export * from "./agent-protocol.gen";
 export * from "./agent-frames";
+export * from "./schemas/backup";

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — Backups
+
+**Principle: the panel only orchestrates.** Project data (volumes, databases, ./data) never passes through the panel and is never stored on it: backups and restores run on the project's server, where restic writes straight to S3. The panel backs up only its own state, encrypted with the backup key.
+
+- **Settings → Backups**: S3-compatible storage (AWS S3, R2, B2, Wasabi, MinIO…; endpoint, region, path-style), with a test that writes, reads back and deletes an object.
+- **Backup key** (age): shown **once**, the panel keeps only the public key. Without the key the panel backups **cannot be restored** — the page says so and asks you to confirm you saved it.
+- **Panel backups**: panel.db (snapshot via `VACUUM INTO`) + .env.panel → tar.gz → age → streamed to S3 (multipart, one part in memory), on a schedule, keeping the newest N; download the encrypted archive from the page.
+- **Restore the panel**: `install.sh --restore <file>` or `install.sh --restore-latest` (S3 from env): stops the panel, asks for the backup key, restores (old files kept as *.pre-restore-*), starts it again.
+- **Project → Backups**: choose volumes, project files (./data, uploads…) and PostgreSQL services; schedule; keep daily/weekly/monthly. Each run starts a throwaway `restic` container **on the project's server**: incremental, encrypted, then `forget --prune` by the policy and `restic check`. Postgres is dumped with `pg_dumpall` next to the database (never copied as live files).
+- **Restore a snapshot** on the server: volumes (containers stopped, volume replaced), project files, or a Postgres dump through `psql`; sudo mode and the project name to confirm. Runs and logs (secrets masked) on both pages.
+- Built-in S3 client: SigV4 verified against AWS's official test vectors, streaming multipart uploads, retries with backoff. Tests: an in-process S3 that checks signatures, restic orchestration on a recording node (no secrets in command lines, nothing read on the panel), panel backup/restore round trips including `restore.js`; `pnpm test:integration` runs against real MinIO and Docker.
+- **The backup key alone recovers everything**: project backups need the key, and the restic password is also stored in S3 encrypted for it (`<prefix>/restic/password.age`; `age -d -i key.txt password.age`).
+- Restores check on the panel that the snapshot belongs to the project and holds the requested target, and that the target belongs to the project; runs interrupted by a restart are marked failed; leftover dump volumes are cleaned up.
+- Migration `0007` (`backup_policies`, `backup_runs`).
+
 ## Unreleased — Rebuild a server from scratch
 
 A server was reinstalled (or its disk died)? **Server → Settings → Rebuild server** brings it back:

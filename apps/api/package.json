@@ -9,7 +9,8 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.0",
@@ -18,6 +19,7 @@
     "@fastify/websocket": "^11.2.0",
     "@node-rs/argon2": "^2.0.2",
     "@panel/shared": "workspace:*",
+    "age-encryption": "^0.3.1",
     "bcryptjs": "^3.0.2",
     "better-sqlite3": "^12.2.0",
     "dockerode": "^4.0.7",

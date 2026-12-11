@@ -21,6 +21,8 @@ import { nodes } from "./nodes/registry";
 import { serverRoutes, serverWsRoutes } from "./modules/servers/routes";
 import { agentApiRoutes, agentPublicRoutes } from "./modules/agents/routes";
 import { startAgentBridge } from "./nodes/agent/bridge";
+import { backupRoutes, startBackupScheduler } from "./modules/backups/routes";
+import { recoverBackupRuns } from "./modules/backups/service";
 import { markInterruptedOnboardings } from "./modules/servers/onboarding";
 import { projectRoutes } from "./modules/projects/routes";
 import { webhookRoutes } from "./modules/webhooks/routes";
@@ -101,6 +103,7 @@ async function main() {
   await app.register(deployRoutes, { prefix: "/api" });
   await app.register(agentApiRoutes, { prefix: "/api" }); // before serverRoutes: /servers/join-tokens
   await app.register(serverRoutes, { prefix: "/api" });
+  await app.register(backupRoutes, { prefix: "/api" });
   await app.register(agentPublicRoutes); // /agent/enroll, /agent/connect (WS), /node/install.sh, /node/agent/*
   await app.register(serverWsRoutes); // /ws/servers/:serverId/onboarding
   await app.register(dockerRoutes, { prefix: "/api/servers/:serverId" });
@@ -122,6 +125,8 @@ async function main() {
   deployQueue.recover();
   markInterruptedOnboardings();
   startAgentBridge(app.log);
+  recoverBackupRuns();
+  startBackupScheduler(app.log);
   nodes.startHealthLoop(app.log);
   hostSamplers.startAll();
   containerStats.startAll();

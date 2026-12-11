@@ -24,6 +24,7 @@ export const PROJECT_TABS = [
   { path: "logs", label: "Logs" },
   { path: "metrics", label: "Metrics" },
   { path: "domains", label: "Domains" },
+  { path: "backups", label: "Backups" },
   { path: "settings", label: "Settings" },
 ];
 

@@ -50,6 +50,7 @@ export function navFor(serverId: string): NavSection[] {
       items: [
         { to: "/settings/github", label: "GitHub", icon: "git" },
         { to: "/settings/domains", label: "Domains", icon: "globe" },
+        { to: "/settings/backups", label: "Backups", icon: "database" },
         { to: "/settings/security", label: "Security", icon: "shield" },
         { to: "/settings/api", label: "API & MCP", icon: "key" },
         { to: "/settings/audit", label: "Audit log", icon: "list" },

@@ -207,7 +207,10 @@ describe.skipIf(!hasGo)("Go agent ↔ panel", () => {
   }, 20_000);
 
   it("stays online when Docker stops, and says so", async () => {
-    await new Promise<void>((r) => fakeDocker.close(() => r()));
+    // Drop keep-alive connections too, or the agent's pooled connection could still reach the old server.
+    const closed = new Promise<void>((r) => fakeDocker.close(() => r()));
+    fakeDocker.closeAllConnections();
+    await closed;
     const ping = await t.ping();
     expect(ping.ok).toBe(true); // the agent answers…
     expect(ping.docker?.ok).toBe(false); // …and reports Docker as down

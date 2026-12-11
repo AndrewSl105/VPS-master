@@ -338,3 +338,41 @@ export const apiTokens = sqliteTable("api_tokens", {
   lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
 });
+
+// ───────────── Backups ─────────────
+// Project data (volumes, databases, ./data) is backed up ON THE NODE by restic straight to S3; it never
+// passes through the panel. The panel only orchestrates, and backs up its own state (panel.db +
+// .env.panel), encrypted with the backup key (age; the panel keeps only the public recipient).
+
+/** What to back up for a project, when, and how long to keep it. */
+export const backupPolicies = sqliteTable("backup_policies", {
+  projectId: text("project_id").primaryKey().references(() => projects.id, { onDelete: "cascade" }),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+  schedule: text("schedule"), // cron, evaluated in settings.timezone
+  /** "volume:<name>" | "files" | "postgres:<service>" */
+  targets: text("targets", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+  keepDaily: integer("keep_daily").notNull().default(7),
+  keepWeekly: integer("keep_weekly").notNull().default(4),
+  keepMonthly: integer("keep_monthly").notNull().default(6),
+  updatedAt: updatedAt(),
+});
+
+export const backupRuns = sqliteTable("backup_runs", {
+  id: id(),
+  kind: text("kind", { enum: ["panel", "project", "restore"] }).notNull(),
+  projectId: text("project_id"),
+  serverId: text("server_id"),
+  trigger: text("trigger", { enum: ["schedule", "manual"] }).notNull(),
+  status: text("status", { enum: ["running", "ok", "failed"] }).notNull().default("running"),
+  startedAt: createdAt(),
+  finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+  /** Bytes uploaded (panel) or added to the repository (restic). */
+  bytes: integer("bytes"),
+  /** Panel backups: the S3 object key. */
+  objectKey: text("object_key"),
+  /** Project backups: one entry per target. */
+  results: text("results", { mode: "json" }).$type<{ target: string; snapshotId?: string; bytesAdded?: number; error?: string }[]>(),
+  /** Masked log lines. */
+  log: text("log"),
+  error: text("error"),
+}, (t) => [index("backup_runs_started_idx").on(t.startedAt)]);

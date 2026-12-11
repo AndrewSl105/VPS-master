@@ -27,6 +27,7 @@ import { Field, Input } from "../../ui/Input";
 import { Modal } from "../../ui/Modal";
 import { Sparkline } from "../../ui/Sparkline";
 import { SudoDialog } from "../../ui/SudoDialog";
+import { useSudoRetry } from "../../ui/useSudoRetry";
 import { Tabs } from "../../ui/Tabs";
 import { useToast } from "../../ui/Toast";
 import { lazyNamed } from "../../lib/lazy";
@@ -76,32 +77,6 @@ export function TransportBadge({ transport }: { transport: ServerDto["transport"
 }
 
 const pct = (used: number, total: number) => Math.round((used / (total || 1)) * 100);
-
-/** Call a privileged mutation; on "sudo_required" ask for the password and run it again. */
-function useSudoRetry(reason: string) {
-  const [pending, setPending] = useState<(() => void) | null>(null);
-  const run = (fn: (onError: (e: ApiError) => void) => void, fail: (e: ApiError) => void) => {
-    const attempt = () =>
-      fn((e) => {
-        if (e.code === "sudo_required") setPending(() => attempt);
-        else fail(e);
-      });
-    attempt();
-  };
-  const dialog = (
-    <SudoDialog
-      open={!!pending}
-      onOpenChange={(o) => !o && setPending(null)}
-      reason={reason}
-      onConfirmed={() => {
-        const p = pending;
-        setPending(null);
-        p?.();
-      }}
-    />
-  );
-  return { run, dialog };
-}
 
 // ───────────── List ─────────────
 

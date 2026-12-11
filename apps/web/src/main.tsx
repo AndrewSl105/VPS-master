@@ -50,6 +50,7 @@ function ToLocalServer({ page }: { page: string }) {
 import { CleanupPage } from "./features/cleanup/CleanupPage";
 import { DomainsSettingsPage, ProjectDomainsTab } from "./features/domains/DomainPages";
 import { AuditPage } from "./features/settings/AuditPage";
+import { BackupsSettingsPage, ProjectBackupsTab } from "./features/backups/BackupPages";
 import { ApiPage } from "./features/settings/ApiPage";
 import { AppShell } from "./layout/AppShell";
 import { ALL_NAV_ITEMS } from "./layout/nav";
@@ -116,6 +117,7 @@ const router = createBrowserRouter([
             ),
           },
           { path: "domains", element: <ProjectDomainsTab /> },
+          { path: "backups", element: <ProjectBackupsTab /> },
           { path: "settings", element: <ProjectSettingsTab /> },
           { path: "*", element: <NotFoundPage /> },
         ],
@@ -163,6 +165,7 @@ const router = createBrowserRouter([
       },
       { path: "settings/domains", element: <DomainsSettingsPage /> },
       { path: "settings/audit", element: <AuditPage /> },
+      { path: "settings/backups", element: <BackupsSettingsPage /> },
       { path: "settings/api", element: <ApiPage /> },
       { path: "env-groups/:groupId", element: <EnvGroupPage /> },
       ...ALL_NAV_ITEMS.filter((i) => i.phase).map((i) => ({ path: i.to.slice(1), element: <PlaceholderPage /> })),
