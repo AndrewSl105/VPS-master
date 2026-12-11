@@ -1,9 +1,9 @@
 import { asc, desc, eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
-import { domainOptionsSchema, ENV_KEY_RE, looksSecret, S3_DOMAIN_PRESET, type ApiTokenScope, type DomainDto } from "@panel/shared";
+import { domainOptionsSchema, ENV_KEY_RE, looksSecret, S3_DOMAIN_PRESET, projectBackupPolicySchema, type ApiTokenScope, type BackupRunDto, type DomainDto } from "@panel/shared";
 import { db } from "../../db/client";
-import { deployments, projects } from "../../db/schema";
+import { backupRuns, deployments, projects } from "../../db/schema";
 import { audit } from "../../lib/audit";
 import { COMPOSE_PROJECT_LABEL, containerLogTail, dockerOf, invalidateContainerCache, listAllContainers, SYSTEM_LABEL } from "../../lib/docker";
 import { nodes, type ServerRow } from "../../nodes/registry";
@@ -23,6 +23,8 @@ import { hostSamplers } from "../host/sampler";
 import { openAlerts } from "../metrics/store";
 import { serverInfo } from "../overview/routes";
 import { currentLive, deploymentDto, getProject, imageRefsQuick, latestDeployment, projectDtos } from "../projects/service";
+import { isBusy, listRuns, runDto, projectPolicy, projectsWithBackups, projectSnapshots, projectTargets, runPanelBackup, runProjectBackup, saveProjectPolicy } from "../backups/service";
+import { backupRecipient, backupSettings, storageConfig } from "../backups/settings";
 
 export interface ToolContext {
   req: FastifyRequest;
@@ -132,6 +134,22 @@ const domainView = (d: DomainDto) => ({
   certificate: { status: d.cert, issuer: d.certIssuer, expiresAt: d.certExpiresAt, error: d.certError },
   routeOptions: d.options,
   lastAvailabilityCheck: d.monitor,
+});
+
+/** Compact backup run view; the log only via get_backup_run. */
+const runView = (r: BackupRunDto) => ({
+  id: r.id,
+  kind: r.kind,
+  project: r.projectId ? (db.select({ name: projects.name }).from(projects).where(eq(projects.id, r.projectId)).get()?.name ?? r.projectId) : null,
+  server: r.serverId ? serverName(r.serverId) : null,
+  trigger: r.trigger,
+  status: r.status,
+  startedAt: r.startedAt,
+  finishedAt: r.finishedAt,
+  bytes: r.bytes,
+  objectKey: r.objectKey,
+  results: r.results,
+  error: r.error,
 });
 
 const routeOptionsInput = domainOptionsSchema.extend({
@@ -420,6 +438,94 @@ export const TOOLS: Tool[] = [
     },
   }),
 
+  tool({
+    name: "get_backup_status",
+    title: "Get backup status",
+    description:
+      "Backup setup at a glance: S3 storage (endpoint, bucket, prefix; keys are never returned), whether the backup key exists, the panel backup schedule and its last run, and each project's backup policy with its last run. Backups need both storage and the key.",
+    scope: "read",
+    input: z.object({}),
+    annotations: { readOnlyHint: true },
+    run: async () => {
+      const s = backupSettings();
+      const lastPanel = listRuns({ kind: "panel", limit: 1 })[0];
+      const missing = [!s.storage && "S3 storage (Settings → Backups → Storage)", !s.recipient && "backup key (Settings → Backups)"].filter(Boolean);
+      return {
+        ready: missing.length === 0,
+        missing,
+        storage: s.storage && { endpoint: s.storage.endpoint, region: s.storage.region, bucket: s.storage.bucket, prefix: s.storage.prefix, pathStyle: s.storage.pathStyle, hasSecret: s.storage.hasSecret },
+        backupKey: s.recipient ? { exists: true, recipient: s.recipient } : { exists: false },
+        panel: { schedule: s.panel.schedule, keep: s.panel.keep, running: isBusy("panel"), lastRun: lastPanel ? runView(lastPanel) : null },
+        projects: projectsWithBackups().map((p) => ({
+          name: p.name,
+          slug: p.slug,
+          server: serverName(p.serverId),
+          enabled: p.policy.enabled,
+          schedule: p.policy.schedule,
+          targets: p.policy.targets,
+          keep: { daily: p.policy.keepDaily, weekly: p.policy.keepWeekly, monthly: p.policy.keepMonthly },
+          lastRun: p.lastRun ? runView(p.lastRun) : null,
+        })),
+      };
+    },
+  }),
+  tool({
+    name: "list_backup_runs",
+    title: "List backup runs",
+    description: "Backup and restore runs, newest first: kind (panel / project / restore), status (running / ok / failed), size, per-target results and the error. Use get_backup_run for the log.",
+    scope: "read",
+    input: z.object({
+      project: projectArg.optional(),
+      kind: z.enum(["panel", "project", "restore"]).optional(),
+      limit: z.number().int().min(1).max(100).default(20),
+    }),
+    annotations: { readOnlyHint: true },
+    run: async ({ project, kind, limit }) => listRuns({ projectId: project ? findProject(project).id : undefined, kind, limit }).map(runView),
+  }),
+  tool({
+    name: "get_backup_run",
+    title: "Get backup run",
+    description: "One backup or restore run with its log (secrets in it are masked).",
+    scope: "read",
+    input: z.object({ runId: z.string().min(1), tail: z.number().int().min(1).max(2000).default(200).describe("Last N log lines") }),
+    annotations: { readOnlyHint: true },
+    run: async ({ runId, tail }) => {
+      const row = db.select().from(backupRuns).where(eq(backupRuns.id, runId)).get();
+      if (!row) throw new Error("Backup run not found");
+      const r = runDto(row);
+      return { ...runView(r), log: (r.log ?? "").split("\n").slice(-tail).join("\n") };
+    },
+  }),
+  tool({
+    name: "get_project_backup",
+    title: "Get project backup settings",
+    description:
+      "A project's backup policy (enabled, cron schedule, targets, retention) and the targets it can back up: files (the project's repo folder), volume:<name>, postgres:<service>. availableTargets is null when the server can't be reached.",
+    scope: "read",
+    input: z.object({ project: projectArg }),
+    annotations: { readOnlyHint: true },
+    run: async ({ project }) => {
+      const p = findProject(project);
+      const targets = await projectTargets(p.id).catch(() => null);
+      return {
+        project: p.name,
+        server: serverName(p.serverId),
+        policy: projectPolicy(p.id),
+        availableTargets: targets,
+        recentRuns: listRuns({ projectId: p.id, limit: 5 }).map(runView),
+      };
+    },
+  }),
+  tool({
+    name: "list_backup_snapshots",
+    title: "List backup snapshots",
+    description: "Snapshots of a project in its restic repository (in S3): id, time, target and size. Restoring is done in the panel UI only.",
+    scope: "read",
+    input: z.object({ project: projectArg }),
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    run: async ({ project }) => projectSnapshots(findProject(project).id),
+  }),
+
   // ───────────── deploy ─────────────
   tool({
     name: "deploy_project",
@@ -530,6 +636,36 @@ export const TOOLS: Tool[] = [
       return { container: name, action, ok: true };
     },
   }),
+  tool({
+    name: "run_backup",
+    title: "Run backup",
+    description:
+      "Start a backup now: kind 'project' backs up the project's selected targets (see get_project_backup), 'panel' backs up the panel's own database and keys, encrypted with the backup key. Runs in the background: poll list_backup_runs / get_backup_run.",
+    scope: "deploy",
+    input: z.object({
+      kind: z.enum(["project", "panel"]).default("project"),
+      project: projectArg.optional().describe("Required for kind 'project'"),
+    }),
+    annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    run: async ({ kind, project }, ctx) => {
+      // Fail here with the reason instead of in a background run.
+      storageConfig();
+      backupRecipient();
+      if (kind === "panel") {
+        const queued = isBusy("panel");
+        void runPanelBackup("manual").catch((e) => ctx.req.log.warn({ err: e }, "panel backup failed"));
+        mcpAudit(ctx, "backup.panel_run");
+        return { started: true, kind, queuedBehindRunning: queued, next: "Poll list_backup_runs with kind 'panel'." };
+      }
+      if (!project) throw new Error("Pass project for kind 'project'");
+      const p = findProject(project);
+      if (!projectPolicy(p.id).targets.length) throw new Error("No backup targets selected for this project; set them with set_project_backup first");
+      const queued = isBusy(`server:${p.serverId}`);
+      void runProjectBackup(p.id, "manual").catch((e) => ctx.req.log.warn({ err: e, projectId: p.id }, "project backup failed"));
+      mcpAudit(ctx, "backup.project_run", "project", p.id);
+      return { started: true, kind, project: p.name, queuedBehindRunning: queued, next: `Poll list_backup_runs with project '${p.name}'.` };
+    },
+  }),
 
   // ───────────── admin ─────────────
   tool({
@@ -628,6 +764,32 @@ export const TOOLS: Tool[] = [
     input: z.object({}),
     annotations: { idempotentHint: true },
     run: async (_a, ctx) => syncProxy(toolActor(ctx), ctx.req.log),
+  }),
+  tool({
+    name: "set_project_backup",
+    title: "Set project backup policy",
+    description:
+      "Change a project's backup policy; only the fields you pass change. targets: 'files', 'volume:<name>', 'postgres:<service>' (see get_project_backup for what exists). schedule is a 5-field cron in the panel's time zone, null = manual only. Storage and the backup key are set up in the panel UI.",
+    scope: "admin",
+    input: z.object({
+      project: projectArg,
+      enabled: z.boolean().optional(),
+      schedule: z.string().nullable().optional().describe("Cron, e.g. '0 2 * * *' (daily 02:00); null = no schedule"),
+      targets: z.array(z.string()).max(50).optional(),
+      keepDaily: z.number().int().min(0).max(365).optional(),
+      keepWeekly: z.number().int().min(0).max(104).optional(),
+      keepMonthly: z.number().int().min(0).max(120).optional(),
+    }),
+    annotations: { destructiveHint: false, idempotentHint: true },
+    run: async ({ project, ...patch }, ctx) => {
+      const p = findProject(project);
+      const next = { ...projectPolicy(p.id), ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) };
+      const parsed = projectBackupPolicySchema.safeParse(next);
+      if (!parsed.success) throw new Error(parsed.error.issues.map((i) => `${i.path.join(".") || "policy"}: ${i.message}`).join("; "));
+      const policy = await saveProjectPolicy(p.id, parsed.data);
+      mcpAudit(ctx, "backup.project_policy_update", "project", p.id, policy);
+      return { project: p.name, policy };
+    },
   }),
   tool({
     name: "run_cleanup",

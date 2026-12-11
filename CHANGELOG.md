@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — Backup tools in MCP, VPS master name
+
+- **MCP backup tools.** read: `get_backup_status` (storage without keys, backup key, panel schedule, each project's policy and last run), `list_backup_runs`, `get_backup_run` (masked log tail), `get_project_backup` (policy + available targets), `list_backup_snapshots`. deploy: `run_backup` (project or panel, in the background; refuses without storage or the backup key). admin: `set_project_backup` (only the given fields change). Storage, the backup key and restores stay in the UI.
+- **The panel is called VPS master** in the header, the sidebar, the page title, the MCP server info and new 2FA enrollments (existing authenticator entries keep their old label).
+
 ## Unreleased — One proxy network per project
 
 - **Projects no longer share a network.** Services with a domain used to join the shared `panel_proxy` network, where Docker DNS answers a service name with every project's container of that name: with two projects that both have a `be` (e.g. production and staging of one app), a container could reach the other project's `be` instead of its own. Each project now gets its own network `panel_proxy_<slug>` with only its proxied services and Caddy on it. `panel_proxy` stays for the panel and Caddy.

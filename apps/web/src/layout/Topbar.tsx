@@ -73,7 +73,7 @@ export function Topbar({ onOpenPalette, onOpenMenu }: { onOpenPalette: () => voi
       </button>
       <Link to="/" className="flex items-center gap-2.5 text-base font-semibold text-fg no-underline">
         <Logo />
-        <span className="hidden sm:inline">panel</span>
+        <span className="hidden sm:inline">VPS master</span>
       </Link>
 
       <button

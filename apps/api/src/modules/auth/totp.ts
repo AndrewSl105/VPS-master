@@ -61,7 +61,7 @@ export function verifyTotp(secretB32: string, code: string, now = Date.now()): n
 
 export const totpCode = (secretB32: string, now = Date.now()) => hotp(base32Decode(secretB32), Math.floor(now / 30_000));
 
-export function otpauthUrl(secretB32: string, account: string, issuer = "panel") {
+export function otpauthUrl(secretB32: string, account: string, issuer = "VPS master") {
   const label = encodeURIComponent(`${issuer}:${account}`);
   return `otpauth://totp/${label}?secret=${secretB32}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
 }

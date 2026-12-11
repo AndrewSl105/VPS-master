@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="apps/web/public/favicon.svg" width="96" height="96" alt="panel logo">
+<img src="apps/web/public/favicon.svg" width="96" height="96" alt="VPS master logo">
 
-# panel
+# VPS master
 
 **Self-hosted deploy panel: GitHub → `docker compose` on your own servers, with domains, HTTPS and backups.**
 
@@ -119,18 +119,19 @@ The panel is an MCP server at `https://<panel-domain>/mcp`. Create a token in **
 (scope `read`, `deploy` or `admin`), then e.g. in Claude Code:
 
 ```bash
-claude mcp add --transport http panel https://<panel-domain>/mcp --header "Authorization: Bearer pnl_…"
+claude mcp add --transport http vpsmaster https://<panel-domain>/mcp --header "Authorization: Bearer pnl_…"
 ```
 
 | Scope | Tools |
 |---|---|
-| read | `list_servers`, `get_server`, `list_projects`, `get_project`, `list_deployments`, `get_deployment_log`, `list_containers`, `get_container_logs`, `get_server_status`, `list_env_vars`, `cleanup_dry_run`, `list_domains`, `list_compose_services`, `check_domain_dns` |
-| deploy | read + `deploy_project`, `rollback_project`, `cancel_deployment`, `project_action`, `container_action` |
-| admin | deploy + `set_env_vars`, `run_cleanup`, `add_domain`, `update_domain`, `remove_domain`, `sync_proxy`, `server_action` (`check` / `sync_proxy` / `rekey` / `restart_docker` / `update_agent`), `create_server_join_token` |
+| read | `list_servers`, `get_server`, `list_projects`, `get_project`, `list_deployments`, `get_deployment_log`, `list_containers`, `get_container_logs`, `get_server_status`, `list_env_vars`, `cleanup_dry_run`, `list_domains`, `list_compose_services`, `check_domain_dns`, `get_backup_status`, `list_backup_runs`, `get_backup_run`, `get_project_backup`, `list_backup_snapshots` |
+| deploy | read + `deploy_project`, `rollback_project`, `cancel_deployment`, `project_action`, `container_action`, `run_backup` |
+| admin | deploy + `set_env_vars`, `run_cleanup`, `add_domain`, `update_domain`, `remove_domain`, `sync_proxy`, `server_action` (`check` / `sync_proxy` / `rekey` / `restart_docker` / `update_agent`), `create_server_join_token`, `set_project_backup` |
 
 Tools about containers and the host (`list_containers`, `get_container_logs`, `container_action`, `get_server_status`,
 `cleanup_dry_run`, `run_cleanup`) take an optional `server` (name or id); with more than one server it is required, and
 the error lists the choices. Servers are added only in the UI: passwords never go through MCP.
+Backup storage, the backup key and restores stay in the UI: a restore overwrites data.
 
 Secret values are never returned. All writes are audited with the token's name. Example prompt:
 *"Add s3.example.com for red-cube → minio:9000 with the S3 preset and tell me which DNS record to create."*
