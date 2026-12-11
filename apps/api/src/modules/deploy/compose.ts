@@ -66,23 +66,25 @@ export async function composeServiceNames(p: ComposeProjectRef): Promise<string[
 
 /**
  * Override that pins built services to their per-commit snapshot tags, and attaches services that
- * have a domain to the shared `panel_proxy` network (keeping their existing networks).
+ * have a domain to the project's own proxy network `proxyNetwork` (keeping their existing networks).
  */
 export function writeOverride(
   p: ComposeProjectRef,
   imageTags: Record<string, string>,
   proxied: { service: string; alias: string; networks: string[] }[] = [],
+  proxyNetwork?: string,
 ) {
   const { override } = composeLocation(p);
   const services: Record<string, Record<string, unknown>> = {};
   for (const [svc, image] of Object.entries(imageTags)) services[svc] = { image, pull_policy: "never" };
+  if (proxied.length && !proxyNetwork) throw new Error("writeOverride: proxied services need a proxy network");
   for (const x of proxied) {
     const nets: Record<string, unknown> = Object.fromEntries((x.networks.length ? x.networks : ["default"]).map((n) => [n, {}]));
-    nets.panel_proxy = { aliases: [x.alias] };
+    nets[proxyNetwork!] = { aliases: [x.alias] };
     services[x.service] = { ...(services[x.service] ?? {}), networks: nets };
   }
   const doc: Record<string, unknown> = { services };
-  if (proxied.length) doc.networks = { panel_proxy: { external: true, name: "panel_proxy" } };
+  if (proxied.length) doc.networks = { [proxyNetwork!]: { external: true, name: proxyNetwork } };
   // JSON is valid YAML.
   fs.writeFileSync(override, JSON.stringify(doc, null, 2), { mode: 0o600 });
 }
