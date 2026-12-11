@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — Busy services no longer fail a deploy
+
+- **A container that turns unhealthy for a moment no longer fails the deploy.** The health step failed as soon as Docker reported any service "unhealthy", even one the deploy did not touch that was only busy (for example a browser-based scraper rendering a heavy page on one CPU, whose health probe times out until the job ends). An unhealthy container now counts as pending and fails the deploy only if it has not recovered after 120 s (`UNHEALTHY_GRACE_MS`), within the project's health timeout. The deploy log shows how long it will still wait.
+
 ## Unreleased — Saved setup logs, safer updates
 
 - **Setup log on the server's Settings tab.** Every setup run (first setup, retries, rebuilds, transport switches) is saved to `<data>/servers/<id>/setup.log` with its output and outcome, so it can be read after setup finishes and after a panel restart. Runs are listed newest first; passwords are masked as in the live log. The file is capped at 2 MB and deleted with the server.

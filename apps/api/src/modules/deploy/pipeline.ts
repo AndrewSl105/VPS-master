@@ -283,8 +283,21 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
 }
 
 /**
+ * How long a container may stay "unhealthy" before the deploy fails. Docker flips a busy service
+ * (a long CPU-bound job that delays its health probe) to unhealthy and back on its own, so one
+ * unhealthy reading is not proof that the deploy broke it.
+ */
+export const UNHEALTHY_GRACE_MS = 120_000;
+
+/** Whether a container first seen unhealthy at `since` has run out of grace at `now`. */
+export function unhealthyExpired(since: number, now: number, graceMs = UNHEALTHY_GRACE_MS): boolean {
+  return now - since >= graceMs;
+}
+
+/**
  * Wait until every service is healthy (when it has a healthcheck) or has been running stably for
- * STABLE_MS. One-off services that exit 0 with restart "no" count as done.
+ * STABLE_MS. One-off services that exit 0 with restart "no" count as done. An unhealthy container
+ * fails the deploy only after UNHEALTHY_GRACE_MS without recovering.
  */
 async function waitHealthy(project: ProjectRow, services: Record<string, ComposeService>, log: DeployLog, signal: AbortSignal) {
   const STABLE_MS = 10_000;
@@ -294,6 +307,7 @@ async function waitHealthy(project: ProjectRow, services: Record<string, Compose
     .map(([n]) => n);
   let lastReport = "";
   const docker = dockerOf(project.serverId);
+  const unhealthySince = new Map<string, number>();
 
   while (true) {
     if (signal.aborted) throw new Error("Cancelled");
@@ -315,11 +329,24 @@ async function waitHealthy(project: ProjectRow, services: Record<string, Compose
         const st = info.State;
         const restartPolicy = info.HostConfig.RestartPolicy?.Name ?? "";
         if (st.Health) {
-          if (st.Health.Status === "healthy") continue;
-          if (st.Health.Status === "unhealthy") {
-            const last = st.Health.Log?.at(-1)?.Output?.trim().split("\n").slice(-2).join(" ");
-            failure = { msg: `${name} is unhealthy${last ? `: ${last}` : ""}`, id: c.Id };
-            break;
+          if (st.Health.Status === "healthy") {
+            unhealthySince.delete(c.Id);
+            continue;
+          }
+          if (st.Health.Status === "unhealthy" && st.Running) {
+            const now = Date.now();
+            const since = unhealthySince.get(c.Id) ?? now;
+            unhealthySince.set(c.Id, since);
+            if (unhealthyExpired(since, now)) {
+              const last = st.Health.Log?.at(-1)?.Output?.trim().split("\n").slice(-2).join(" ");
+              failure = {
+                msg: `${name} is unhealthy${last ? `: ${last}` : ""} (no recovery in ${Math.round(UNHEALTHY_GRACE_MS / 1000)}s)`,
+                id: c.Id,
+              };
+              break;
+            }
+            pending.push(`${name} (unhealthy, waiting up to ${Math.round((since + UNHEALTHY_GRACE_MS - now) / 1000)}s to recover)`);
+            continue;
           }
         }
         if (st.Status === "exited" || st.Status === "dead") {
