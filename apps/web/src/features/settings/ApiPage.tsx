@@ -115,7 +115,7 @@ export function ApiPage() {
         <div className="flex flex-col gap-5">
           <Field label="MCP endpoint">{() => <CopyField value={endpoint} label="MCP endpoint" />}</Field>
           <Field label="Claude Code" hint="Run in a terminal on your computer.">
-            {() => <CopyField multiline label="Claude Code command" value={`claude mcp add --transport http panel ${endpoint} --header "Authorization: Bearer ${tokenText}"`} />}
+            {() => <CopyField multiline label="Claude Code command" value={`claude mcp add --transport http vpsmaster ${endpoint} --header "Authorization: Bearer ${tokenText}"`} />}
           </Field>
           <Field label="JSON config (Claude Desktop via mcp-remote, Cursor, others)">
             {() => (
@@ -123,7 +123,7 @@ export function ApiPage() {
                 multiline
                 label="MCP JSON config"
                 value={JSON.stringify(
-                  { mcpServers: { panel: { command: "npx", args: ["-y", "mcp-remote", endpoint, "--header", `Authorization: Bearer ${tokenText}`] } } },
+                  { mcpServers: { vpsmaster: { command: "npx", args: ["-y", "mcp-remote", endpoint, "--header", `Authorization: Bearer ${tokenText}`] } } },
                   null,
                   2,
                 )}

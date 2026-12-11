@@ -128,7 +128,7 @@ export function Sidebar({
           collapsed ? "justify-center px-0" : "justify-between",
         )}
       >
-        {!collapsed && <span className="font-mono text-xs text-muted">panel v{version}</span>}
+        {!collapsed && <span className="font-mono text-xs text-muted">VPS master v{version}</span>}
         {onToggleCollapse && (
           <button
             type="button"

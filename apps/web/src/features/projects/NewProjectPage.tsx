@@ -314,7 +314,7 @@ function ComposeStep({ project, onBack, onNext }: { project: ProjectDto; onBack:
               )}
               .
             </li>
-            <li>Title: “panel”. Paste the key below. Leave “Allow write access” unchecked.</li>
+            <li>Title: “VPS master”. Paste the key below. Leave “Allow write access” unchecked.</li>
           </ol>
           <CopyField value={project.deployKeyPublic} label="Public key" multiline />
         </div>

@@ -28,7 +28,7 @@ function AuthLayout({ title, subtitle, children }: { title: string; subtitle: Re
   return (
     <div className="flex min-h-screen flex-col bg-subtle">
       <header className="flex h-16 items-center gap-2.5 border-b-[1.5px] border-line bg-bg px-5 text-base font-semibold">
-        <Logo /> panel
+        <Logo /> VPS master
       </header>
       <main className="flex flex-1 items-start justify-center px-4 py-12 sm:items-center">
         <div className="w-full max-w-[420px] border-strong bg-bg p-8 shadow-hard">
