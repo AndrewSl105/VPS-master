@@ -135,10 +135,27 @@ elif [[ -n "$public_ip" && "$dns_ip" != "$public_ip" ]]; then
 fi
 
 # ── Update source ─────────────────────────────────────────────────────────
-if [[ $UPDATE -eq 1 && -d "$REPO_DIR/.git" ]] && git -C "$REPO_DIR" remote get-url origin >/dev/null 2>&1; then
-  info "Pulling latest source"
-  git -C "$REPO_DIR" pull --ff-only
+# git as the checkout's owner: as root in someone else's clone, git refuses with "dubious ownership"
+# (and files it writes would end up owned by root).
+repo_git() {
+  local owner; owner="$(stat -c %U "$REPO_DIR" 2>/dev/null || echo root)"
+  if [[ $EUID -eq 0 && "$owner" != root ]] && command -v runuser >/dev/null 2>&1; then
+    runuser -u "$owner" -- git -C "$REPO_DIR" "$@"
+  else
+    git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" "$@"
+  fi
+}
+if [[ $UPDATE -eq 1 && -d "$REPO_DIR/.git" ]]; then
+  repo_git remote get-url origin >/dev/null 2>&1 \
+    || die "Can't update: git can't read $REPO_DIR (no 'origin' remote, or git refuses the folder). Run: git -C $REPO_DIR status"
+  before="$(repo_git rev-parse --short HEAD)"
+  info "Pulling latest source ($before)"
+  repo_git pull --ff-only || die "git pull failed in $REPO_DIR; nothing was rebuilt. Fix it (local changes? diverged branch?) and run --update again."
+  after="$(repo_git rev-parse --short HEAD)"
+  if [[ "$before" == "$after" ]]; then info "Already up to date ($after)"; else info "Updated $before → $after"; fi
   set_env PANEL_VERSION "$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
+elif [[ $UPDATE -eq 1 ]]; then
+  warn "$REPO_DIR is not a git checkout: rebuilding the files as they are"
 fi
 
 # ── Build & start ─────────────────────────────────────────────────────────

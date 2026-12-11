@@ -15,6 +15,7 @@ import { generateDeployKey } from "../git/git";
 import { hostSamplers } from "../host/sampler";
 import { installAgentOverSsh } from "./agent-ops";
 import { restoreProjects } from "./reprovision";
+import { deleteSetupLog, SetupLogWriter } from "./setup-log";
 import { NODE_CADDY_ADMIN_DIR, NODE_CADDYFILE, NODE_STACK_PROJECT, nodeBootstrapScript, nodeDirs, nodeStackCompose } from "./stack";
 
 const CONFIRM_TIMEOUT_MS = 10 * 60_000;
@@ -89,6 +90,7 @@ export class OnboardingJob {
   private current: OnboardingStep | null = null;
   private publishPorts = true;
   private facts: { hostname?: string } = {};
+  private file: SetupLogWriter | null = null;
   done: Promise<void> = Promise.resolve();
 
   constructor(
@@ -146,6 +148,7 @@ export class OnboardingJob {
     const ev = { type: "line" as const, t: Date.now(), step: this.current, stream, text: this.mask(text) };
     this.lines.push(ev);
     if (this.lines.length > MAX_LINES) this.lines.shift();
+    this.file?.line(ev);
     this.emit(ev);
   }
 
@@ -163,6 +166,7 @@ export class OnboardingJob {
   // ── run ──
 
   start(fromStep: OnboardingStep = "connect") {
+    this.file = new SetupLogWriter(this.serverId, { from: fromStep, onlySteps: this.opts.onlySteps });
     this.done = this.run(fromStep);
     return this;
   }
@@ -220,6 +224,8 @@ export class OnboardingJob {
       this.setRow({ status: "error", statusMessage: `Setup failed at "${step}": ${message}`.slice(0, 1000) });
       this.log?.warn({ serverId: this.serverId, step, err: message }, "server onboarding failed");
     } finally {
+      this.file?.finish(this.snapshot());
+      this.file = null;
       this.creds = null;
       await this.t?.close().catch(() => undefined);
       this.t = null;
@@ -538,6 +544,7 @@ export function startOnboarding(serverId: string, creds: SshAuth | null, opts: O
 
 export function forgetOnboarding(serverId: string) {
   jobs.delete(serverId);
+  deleteSetupLog(serverId);
 }
 
 /** At startup: setups that were running when the panel stopped can't continue. */

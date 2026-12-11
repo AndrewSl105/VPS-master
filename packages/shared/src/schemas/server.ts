@@ -151,6 +151,19 @@ export type OnboardingEvent =
   | { type: "state"; state: OnboardingState }
   | { type: "line"; t: number; step: OnboardingStep | null; stream: "out" | "err" | "info"; text: string };
 
+/** One setup run from a server's setup log (GET /servers/:id/setup-log). */
+export interface SetupRunDto {
+  startedAt: string;
+  finishedAt: string | null;
+  /** The step the run started from (retries start later) and, for rebuilds, the steps it ran. */
+  from: OnboardingStep;
+  onlySteps: OnboardingStep[] | null;
+  /** interrupted = no final state (the panel restarted, or the run is still going). */
+  status: "done" | "failed" | "interrupted";
+  state: OnboardingState | null;
+  lines: Extract<OnboardingEvent, { type: "line" }>[];
+}
+
 export interface HostKeyProbe {
   stored: string | null;
   presented: string | null;

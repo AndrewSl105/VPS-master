@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { AddServerInput, HostKeyProbe, OnboardingEvent, OnboardingState, OnboardingStep, ServerDto } from "@panel/shared";
+import type { AddServerInput, HostKeyProbe, OnboardingEvent, OnboardingState, OnboardingStep, ServerDto, SetupRunDto } from "@panel/shared";
 import { api, type ApiError } from "./client";
 import { wsUrl } from "./ws";
 
@@ -17,6 +17,11 @@ export function useServer(id: string | undefined) {
     enabled: !!id,
     refetchInterval: 10_000,
   });
+}
+
+/** Setup runs saved by the panel, newest first. */
+export function useSetupLog(id: string, enabled = true) {
+  return useQuery({ queryKey: ["servers", id, "setup-log"], queryFn: () => api<SetupRunDto[]>(`/servers/${enc(id)}/setup-log`), enabled });
 }
 
 function useInvalidateServers() {

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — Saved setup logs, safer updates
+
+- **Setup log on the server's Settings tab.** Every setup run (first setup, retries, rebuilds, transport switches) is saved to `<data>/servers/<id>/setup.log` with its output and outcome, so it can be read after setup finishes and after a panel restart. Runs are listed newest first; passwords are masked as in the live log. The file is capped at 2 MB and deleted with the server.
+- **`install.sh --update` no longer rebuilds old code silently.** When the checkout belongs to another user, git as root refused it ("dubious ownership") and the update skipped `git pull` without a word. git now runs as the checkout's owner (`runuser`), a failing pull stops the update with the reason, and the output shows the commit before and after.
+
 ## Unreleased — SSH servers: lost exit codes
 
 - **Fix: adding a server over SSH could fail at "Connect" with "cannot run commands (exit -1)".** A fast command's exit status (and the channel close) could reach the panel in the same network read as the confirmation that the command started, before the panel listened for it; the status was dropped and the command read as failed. The status is now recorded from the moment the channel opens. This affected any quick command on SSH servers, most visibly the login check (`true`).

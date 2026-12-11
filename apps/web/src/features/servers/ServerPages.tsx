@@ -13,6 +13,7 @@ import {
   useServer,
   useServerMutations,
   useServers,
+  useSetupLog,
   type OnboardingLine,
 } from "../../api/servers";
 import { cn } from "../../lib/cn";
@@ -379,7 +380,7 @@ function StepIcon({ status }: { status: OnboardingState["steps"][number]["status
 
 const time = (t: number) => new Date(t).toLocaleTimeString([], { hour12: false });
 
-function OnboardingLog({ lines }: { lines: OnboardingLine[] }) {
+function OnboardingLog({ lines, empty = "Waiting for output…" }: { lines: OnboardingLine[]; empty?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
@@ -391,7 +392,7 @@ function OnboardingLog({ lines }: { lines: OnboardingLine[] }) {
       role="log"
       tabIndex={0}
     >
-      {lines.length === 0 && <div className="px-4 text-[#A3A3A3]">Waiting for output…</div>}
+      {lines.length === 0 && <div className="px-4 text-[#A3A3A3]">{empty}</div>}
       {lines.map((l, i) => (
         <div key={i} className={cn("flex gap-3 px-4", l.stream === "err" && "text-[#FCA5A5]", l.stream === "info" && "text-[#C4B5FD]")}>
           <span className="w-[64px] shrink-0 text-[#8a8a8a] select-none">{time(l.t)}</span>
@@ -831,6 +832,7 @@ export function ServerSettingsTab() {
         </Section>
       )}
 
+      {!local && <SetupLogSection server={server} />}
       {!local && <RebuildSection server={server} />}
       {!local && <ServerDangerZone server={server} />}
       {sudo.dialog}
@@ -839,6 +841,73 @@ export function ServerSettingsTab() {
 }
 
 /** The server answers but Docker doesn't (an agent stays online without Docker): say so, offer a restart. */
+const RUN_TONE = { done: "live", failed: "failed", interrupted: "stopped" } as const satisfies Record<string, BadgeTone>;
+const RUN_LABEL = { done: "Ready", failed: "Failed", interrupted: "Interrupted" } as const;
+
+/** Saved setup runs (first setup, retries, rebuilds), newest first. */
+function SetupLogSection({ server }: { server: ServerDto }) {
+  const [open, setOpen] = useState(false);
+  const runs = useSetupLog(server.id, open);
+  const [index, setIndex] = useState(0);
+  const run = runs.data?.[index];
+  const when = (iso: string) => new Date(iso).toLocaleString([], { hour12: false });
+  return (
+    <Section
+      title="Setup log"
+      description="What the panel did while setting up this server: each run, its steps and their output. Passwords are masked."
+      aside={
+        <Button icon={open ? "chevronLeft" : "chevronDown"} onClick={() => setOpen((o) => !o)}>
+          {open ? "Hide" : "Show"}
+        </Button>
+      }
+    >
+      {open && (
+        <div className="flex flex-col gap-3">
+          {runs.isLoading && <Skeleton className="h-[200px]" />}
+          {runs.data && runs.data.length === 0 && (
+            <p className="text-sm text-muted">No saved setup log. Setup logs are saved from this panel version on; a server set up before it has none until its next setup or rebuild.</p>
+          )}
+          {run && (
+            <>
+              <div className="flex flex-wrap items-center gap-3">
+                {runs.data!.length > 1 && (
+                  <select
+                    className="h-9 border-[1.5px] border-line-soft bg-bg px-2 text-sm focus:border-accent focus:outline-none"
+                    value={index}
+                    onChange={(e) => setIndex(Number(e.target.value))}
+                    aria-label="Setup run"
+                  >
+                    {runs.data!.map((r, i) => (
+                      <option key={r.startedAt} value={i}>
+                        {when(r.startedAt)} · {RUN_LABEL[r.status]}
+                        {r.from !== "connect" ? ` · from ${STEP_LABEL[r.from]}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <Badge tone={RUN_TONE[run.status]}>{RUN_LABEL[run.status]}</Badge>
+                <span className="font-mono text-xs text-muted">
+                  {when(run.startedAt)}
+                  {run.onlySteps ? ` · ${run.onlySteps.map((s) => STEP_LABEL[s]).join(", ")}` : ""}
+                </span>
+                <Button icon="refresh" onClick={() => void runs.refetch()} loading={runs.isFetching}>
+                  Reload
+                </Button>
+              </div>
+              {run.state?.error && (
+                <div className="flex items-start gap-2 border border-failed-fg/30 bg-failed-bg px-4 py-3 text-[13px] text-failed-fg">
+                  <Icon name="alert" className="mt-0.5 shrink-0" /> {run.state.error}
+                </div>
+              )}
+              <OnboardingLog lines={run.lines} empty="This run has no output." />
+            </>
+          )}
+        </div>
+      )}
+    </Section>
+  );
+}
+
 function DockerDownBanner({ server }: { server: ServerDto }) {
   const m = useServerMutations(server.id);
   const { toast } = useToast();

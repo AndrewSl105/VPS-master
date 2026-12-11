@@ -7,6 +7,7 @@ import { HttpError } from "../../lib/errors";
 import { nodes } from "../../nodes/registry";
 import { hasSudo } from "../auth/sudo";
 import { onboardingJob } from "./onboarding";
+import { readSetupLog } from "./setup-log";
 import {
   acceptHostKey,
   addServer,
@@ -56,6 +57,12 @@ export async function serverRoutes(app: FastifyInstance) {
   app.get<P>("/servers/:serverId/onboarding", async (req) => {
     nodes.server(req.params.serverId);
     return onboardingJob(req.params.serverId)?.snapshot() ?? null;
+  });
+
+  /** Setup runs saved on disk (newest first), readable after setup and after a panel restart. */
+  app.get<P>("/servers/:serverId/setup-log", async (req) => {
+    nodes.server(req.params.serverId); // 404 for an unknown server
+    return readSetupLog(req.params.serverId);
   });
 
   app.post<P>("/servers/:serverId/onboarding/confirm", async (req) => {
