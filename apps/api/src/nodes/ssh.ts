@@ -315,14 +315,14 @@ export class SshTransport implements NodeTransport {
   }
 
   /** Raw command string on a session channel. */
-  private async channel(command: string, opts: { pty?: boolean } = {}): Promise<{ ch: ClientChannel; release: () => void }> {
+  private async channel(command: string, opts: { pty?: boolean } = {}): Promise<{ ch: ClientChannel; client: Client; release: () => void }> {
     const { client, release } = await this.session();
     try {
       const ch = await new Promise<ClientChannel>((resolve, reject) =>
         client.exec(command, opts.pty ? { pty: true } : {}, (err, ch) => (err ? reject(err) : resolve(ch))),
       );
       ch.once("close", release);
-      return { ch, release };
+      return { ch, client, release };
     } catch (err) {
       release();
       throw err;
@@ -350,9 +350,13 @@ export class SshTransport implements NodeTransport {
     const keep = opts.keepBytes ?? 256 * 1024;
     const command = buildRemoteCommand(cmd, args, { cwd: opts.cwd, env: opts.env, sudo });
     if (opts.signal?.aborted) return { result: { code: -1, stdout: "", stderr: "", aborted: true, timedOut: false }, stdoutBuf: null };
-    const { ch } = await this.channel(command);
+    const { ch, client } = await this.channel(command);
 
     return new Promise((resolve) => {
+      // The SSH connection dropping mid-command (server rebooted, network gone) must read as such.
+      let lost = false;
+      const onConnClose = () => (lost = true);
+      client.once("close", onConnClose);
       let stdout = "";
       let stderr = "";
       const outChunks: Buffer[] = [];
@@ -436,6 +440,8 @@ export class SshTransport implements NodeTransport {
       });
       ch.once("close", () => {
         closed = true;
+        client.removeListener("close", onConnClose);
+        if (lost && code === null && !aborted) stderr += "\nLost connection to the server";
         if (timer) clearTimeout(timer);
         opts.signal?.removeEventListener("abort", onAbort);
         if (!markerDone && errHead) emit("err", errHead);

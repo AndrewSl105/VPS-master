@@ -208,8 +208,9 @@ function DeleteProjectDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               del.mutate(
                 { confirmName: typed, removeVolumes, removeImages },
                 {
-                  onSuccess: () => {
-                    toast(`${project.name} deleted`);
+                  onSuccess: (r) => {
+                    if (r.warnings?.length) toast(`${project.name} deleted from the panel. ${r.warnings.join(" ")}`, "error");
+                    else toast(`${project.name} deleted`);
                     navigate("/");
                   },
                   onError: (e: ApiError) => toast(e.message, "error"),

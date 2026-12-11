@@ -160,7 +160,7 @@ export function useUpdateProject(id: string) {
 
 export function useDeleteProject(id: string) {
   const inv = useInvalidateProjects();
-  return useMutation<unknown, ApiError, { confirmName: string; removeVolumes: boolean; removeImages: boolean }>({
+  return useMutation<{ ok: boolean; warnings?: string[] }, ApiError, { confirmName: string; removeVolumes: boolean; removeImages: boolean }>({
     mutationFn: (body) => api(`/projects/${id}`, { method: "DELETE", body }),
     onSuccess: inv,
   });

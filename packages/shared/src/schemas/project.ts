@@ -72,6 +72,8 @@ export const createProjectSchema = z.object({
   composePath: relPathSchema.default("docker-compose.yml"),
   rootDir: relPathSchema.default("."),
   authType: authTypeSchema,
+  /** Server to deploy to (default: the local server). */
+  serverId: z.string().trim().min(1).max(64).optional(),
 });
 export type CreateProjectInput = z.input<typeof createProjectSchema>;
 

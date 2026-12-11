@@ -6,6 +6,7 @@ import { formatDuration } from "./status";
 
 const STEP_LABEL: Record<DeployStep, string> = {
   fetch: "Fetch & checkout",
+  sync: "Copy to server",
   env: "Write .env",
   build: "Build images",
   tag: "Tag snapshot",
@@ -27,6 +28,8 @@ export function stepStates(events: DeployLogEvent[], final: boolean): Record<Dep
 
 export function StepTimeline({ events, final }: { events: DeployLogEvent[]; final: boolean }) {
   const states = stepStates(events, final);
+  // "sync" exists only for deploys to remote servers.
+  const steps = DEPLOY_STEPS.filter((s) => s !== "sync" || events.some((e) => e.type === "step" && e.step === "sync"));
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (final) return;
@@ -35,8 +38,8 @@ export function StepTimeline({ events, final }: { events: DeployLogEvent[]; fina
   }, [final]);
 
   return (
-    <ol className="grid grid-cols-2 gap-px border-strong bg-line-soft sm:grid-cols-3 lg:grid-cols-6">
-      {DEPLOY_STEPS.map((s, i) => {
+    <ol className={cn("grid grid-cols-2 gap-px border-strong bg-line-soft sm:grid-cols-3", steps.length > 6 ? "lg:grid-cols-7" : "lg:grid-cols-6")}>
+      {steps.map((s, i) => {
         const st = states[s];
         return (
           <li key={s} className="flex flex-col gap-1 bg-bg px-4 py-3">

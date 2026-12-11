@@ -3,6 +3,8 @@ import path from "node:path";
 import { Resolver } from "node:dns/promises";
 import type { DnsCheckResult } from "@panel/shared";
 import { config } from "../../config";
+import { db } from "../../db/client";
+import { servers } from "../../db/schema";
 import { LOCAL_SERVER_ID, nodes } from "../../nodes/registry";
 import { getPublicIp } from "../overview/routes";
 
@@ -134,6 +136,17 @@ export async function serverIps(serverId: string = LOCAL_SERVER_ID): Promise<{ i
   return { ipv4: s.publicIpv4, ipv6: s.publicIpv6 };
 }
 
+/** Name of a server of this panel that owns one of these addresses (by its stored public IPs). */
+export function serverWithIp(ips: string[]): string | null {
+  if (!ips.length) return null;
+  try {
+    const rows = db.select({ name: servers.name, v4: servers.publicIpv4, v6: servers.publicIpv6 }).from(servers).all();
+    return rows.find((s) => ips.some((ip) => ip === s.v4 || ip === s.v6?.toLowerCase()))?.name ?? null;
+  } catch {
+    return null; // only a hint for the message; never let it break the check
+  }
+}
+
 // ───────────── Check ─────────────
 
 /**
@@ -175,6 +188,15 @@ export async function checkDns(
     };
   }
   if (!exp.ipv4 || !A.includes(exp.ipv4)) {
+    const other = serverWithIp(A);
+    if (other) {
+      return {
+        ...r,
+        ok: false,
+        code: "wrong_ip",
+        message: `A record points to ${A.join(", ")}: that is the server "${other}" in this panel, but this domain's project runs on another server. Point it to ${want4}.`,
+      };
+    }
     return {
       ...r,
       ok: false,

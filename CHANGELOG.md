@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Multi-server, phase 3: deploying to added servers
+
+- **New project → Server**: projects can be created on any set-up server (the picker appears once there is more than one).
+- **Deploys to remote servers**: git still runs on the panel (keys and tokens never reach a server, in a bare cache at `/var/lib/panel/git/<slug>`); a new **"Copy to server"** step streams the commit (`git archive`) into `/var/lib/panel-node/projects/<slug>/repo`. Files the previous deploy put there and that git no longer has are removed; **everything git doesn't track (./data, uploads…) is left alone**, across deploys and rollbacks. Then build, tag, up and the health check run on that server. Repositories with git submodules or Git LFS are refused with an explanation (not supported on remote servers yet).
+- Cancelling a deploy stops `docker compose build` on the server (the whole process group). A dropped connection fails the deploy at the current step with "Lost the connection to the server"; what already runs keeps running.
+- At most 2 image builds run at once per server (setting `max_parallel_builds_per_server`); further deploys wait for a slot.
+- Domains on remote servers: Caddy config per server, DNS must point to that server's public IP ("points to server X" when it points to another server of the panel), certificate and availability checks go to that server.
+- **Alert "Server … is offline"** after 2 minutes; projects on an unreachable server show "Server unreachable" instead of breaking the list.
+- Metrics, disk/RAM alerts and cleanup were already per server since phase 1/2.
+- Projects on a server that is gone for good can still be deleted from the panel (cleanup on the server is best effort and reported), so the server can then be removed. Disk/RAM alerts name the server they are about.
+
 ### Multi-server, phase 2: SSH servers
 
 - **Add a server with its IP and root password** (Servers → Add server). The wizard shows the server's SSH host key fingerprint and waits for you to confirm it before any credentials are sent. The panel then installs its own SSH key, Docker + compose (`scripts/node-bootstrap.sh`, now shared with `install.sh`), the node stack (Caddy, admin socket at `/run/panel-node/caddy/admin.sock`) and detects public IPs, with a live step log. Ubuntu 22.04/24.04 and Debian 12 are supported ("try anyway" for others); busy ports 80/443 stop setup unless you continue without domains. Users other than root need passwordless sudo.

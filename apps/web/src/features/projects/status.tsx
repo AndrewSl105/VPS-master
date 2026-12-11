@@ -8,6 +8,7 @@ export const HEALTH: Record<ProjectHealth, { tone: BadgeTone; label: (p: Pick<Pr
   partial: { tone: "partial", label: (p) => `${p.servicesRunning} of ${p.servicesTotal} running` },
   stopped: { tone: "stopped", label: () => "Stopped" },
   new: { tone: "neutral", label: () => "Not deployed" },
+  unknown: { tone: "neutral", label: () => "Server unreachable" },
 };
 
 export function HealthBadge({ project }: { project: Pick<ProjectSummary, "health" | "servicesRunning" | "servicesTotal"> }) {

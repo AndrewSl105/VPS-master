@@ -18,13 +18,15 @@ export interface MeResponse {
 
 // ───────────── Projects & deployments ─────────────
 
-export type ProjectHealth = "live" | "building" | "failed" | "partial" | "stopped" | "new";
+/** "unknown": the project's server can't be reached right now. */
+export type ProjectHealth = "live" | "building" | "failed" | "partial" | "stopped" | "new" | "unknown";
 
 export type DeploymentStatus = "queued" | "building" | "deploying" | "live" | "failed" | "cancelled";
 export type DeploymentTrigger = "manual" | "webhook" | "rollback" | "env_change";
-export type DeployStep = "fetch" | "env" | "build" | "tag" | "up" | "healthcheck";
+/** "sync" only on remote servers: the commit's files are copied to the node. */
+export type DeployStep = "fetch" | "sync" | "env" | "build" | "tag" | "up" | "healthcheck";
 
-export const DEPLOY_STEPS: DeployStep[] = ["fetch", "env", "build", "tag", "up", "healthcheck"];
+export const DEPLOY_STEPS: DeployStep[] = ["fetch", "sync", "env", "build", "tag", "up", "healthcheck"];
 export const ACTIVE_DEPLOY_STATUSES: DeploymentStatus[] = ["queued", "building", "deploying"];
 
 export interface DeploymentDto {

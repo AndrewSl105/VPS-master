@@ -12,6 +12,12 @@ export function panelProjectPaths(slug: string) {
   return { base, logs: path.join(base, "logs") };
 }
 
+/**
+ * Bare git cache of a project deployed to a remote node. Fetching happens on the panel, so deploy keys
+ * and the GitHub token never reach a node. (Local projects keep their working copy in the project dir.)
+ */
+export const gitCacheDir = (slug: string) => path.join(config.DATA_DIR, "git", slug);
+
 // ── Node side ──
 // Files compose reads must be on the node that runs compose (the Docker daemon resolves relative bind
 // mounts and build contexts on its own host). For `local`, dataDir = /var/lib/panel, which is mounted

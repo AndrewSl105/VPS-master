@@ -5,6 +5,7 @@ import { ulid } from "../../lib/ids";
 import type { AlertDto } from "@panel/shared";
 import { containerStats, type ContainerSample } from "../docker/stats";
 import { hostSamplers, type HostSample } from "../host/sampler";
+import { LOCAL_SERVER_ID, nodes } from "../../nodes/registry";
 
 /** Prepare on first use: statements must not be compiled before migrations have run. */
 function lazyStmt(source: string) {
@@ -147,7 +148,7 @@ const ALERT_TEXT: Record<AlertDto["kind"], (subject: string | null, v: number) =
   domain_down: (s, v) => `${s} is unreachable (${v} checks in a row)`,
   cert_expiring: (s, v) => `Certificate for ${s} expires in ${Math.max(0, Math.round(v))} days and is not renewing`,
   domain_dns: (s) => `${s} no longer points to this server`,
-  server_offline: (s) => `Server ${s} is offline`,
+  server_offline: (s, v) => `Server ${s} is offline${v ? ` for ${v} min` : ""}`,
 };
 
 export function openAlerts(): AlertDto[] {
@@ -156,11 +157,24 @@ export function openAlerts(): AlertDto[] {
     .from(alerts)
     .where(sql`${alerts.resolvedAt} IS NULL`)
     .all()
-    .map((a) => ({ kind: a.kind, subject: a.subject, serverId: a.serverId, value: Math.round(a.value), message: ALERT_TEXT[a.kind](a.subject, a.value) }));
+    .map((a) => {
+      const text = ALERT_TEXT[a.kind](a.subject, a.value);
+      // Host alerts are per server: name it once there is more than the local one.
+      const server = (a.kind === "disk" || a.kind === "ram") && a.serverId && a.serverId !== LOCAL_SERVER_ID ? serverName(a.serverId) : null;
+      return { kind: a.kind, subject: a.subject, serverId: a.serverId, value: Math.round(a.value), message: server ? `${server}: ${text}` : text };
+    });
+}
+
+function serverName(id: string): string | null {
+  try {
+    return nodes.server(id).name;
+  } catch {
+    return null;
+  }
 }
 
 /** Open/refresh an alert while `firing`, resolve it otherwise. One open alert per kind+subject. */
-export function setAlert(kind: AlertDto["kind"], subject: string, firing: boolean, value: number) {
+export function setAlert(kind: AlertDto["kind"], subject: string, firing: boolean, value: number, serverId: string | null = null) {
   const open = db
     .select()
     .from(alerts)
@@ -168,7 +182,7 @@ export function setAlert(kind: AlertDto["kind"], subject: string, firing: boolea
     .get();
   if (firing) {
     if (open) db.update(alerts).set({ value }).where(sql`${alerts.id} = ${open.id}`).run();
-    else db.insert(alerts).values({ id: ulid(), kind, subject, value }).run();
+    else db.insert(alerts).values({ id: ulid(), kind, subject, value, serverId }).run();
   } else if (open) {
     db.update(alerts).set({ resolvedAt: new Date() }).where(sql`${alerts.id} = ${open.id}`).run();
   }
@@ -179,7 +193,41 @@ export function resolveAlertsFor(subject: string) {
   db.update(alerts).set({ resolvedAt: new Date() }).where(sql`${alerts.subject} = ${subject} AND ${alerts.resolvedAt} IS NULL`).run();
 }
 
+// ───────────── Server offline: a provisioned remote server unreachable for more than 2 minutes ─────────────
+
+const OFFLINE_AFTER_MS = 2 * MIN;
+const offlineSince = new Map<string, number>();
+
+/** Pure decision for one tick; exported for tests. */
+export function offlineAlertState(status: string, since: number | undefined, now: number) {
+  if (status === "online") return { since: undefined, firing: false };
+  const s = since ?? now;
+  return { since: s, firing: now - s >= OFFLINE_AFTER_MS };
+}
+
+export function checkServersOffline(now = Date.now()) {
+  for (const id of nodes.readyIds()) {
+    if (id === LOCAL_SERVER_ID) continue;
+    const row = nodes.server(id);
+    const r = offlineAlertState(nodes.status(id), offlineSince.get(id), now);
+    if (r.since === undefined) offlineSince.delete(id);
+    else offlineSince.set(id, r.since);
+    setAlert("server_offline", row.name, r.firing, Math.round((now - (r.since ?? now)) / MIN), id);
+  }
+}
+
 export function startMetricsStore() {
+  nodes.onStatusChange((id, status) => {
+    if (status !== "online" && !offlineSince.has(id)) offlineSince.set(id, Date.now());
+  });
+  setInterval(() => {
+    try {
+      checkServersOffline();
+    } catch {
+      /* ignore */
+    }
+  }, 30_000).unref();
+
   hostSamplers.onSample((serverId, s) => {
     try {
       insertHost(serverId, s);

@@ -5,6 +5,7 @@ import { db } from "../../db/client";
 import { deployments, projects } from "../../db/schema";
 import { COMPOSE_SERVICE_LABEL, containersOfProject, dockerOf, listAllContainers } from "../../lib/docker";
 import { HttpError } from "../../lib/errors";
+import { LOCAL_SERVER_ID } from "../../nodes/registry";
 import { containerStats } from "../docker/stats";
 
 export type ProjectRow = typeof projects.$inferSelect;
@@ -112,7 +113,8 @@ export async function projectDtos(rows: ProjectRow[]): Promise<ProjectDto[]> {
           [
             id,
             await Promise.all([
-              listAllContainers(id),
+              // Local Docker down = a real error (as before). A remote server offline = status "unknown".
+              id === LOCAL_SERVER_ID ? listAllContainers(id) : listAllContainers(id).catch(() => null),
               localImageRefs(id).catch(() => null),
             ]),
           ] as const,
@@ -123,8 +125,8 @@ export async function projectDtos(rows: ProjectRow[]): Promise<ProjectDto[]> {
     const [all, images] = perServer.get(p.serverId)!;
     const latest = latestDeployment(p.id);
     const live = currentLive(p.id);
-    const containers = containersOfProject(all, p.slug);
-    const h = computeHealth(latest, containers);
+    const containers = all ? containersOfProject(all, p.slug) : [];
+    const h = all ? computeHealth(latest, containers) : { health: "unknown" as const, running: 0, total: 0 };
     const shown = live ?? latest;
     return {
       id: p.id,
