@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — SSH servers: lost exit codes
+
+- **Fix: adding a server over SSH could fail at "Connect" with "cannot run commands (exit -1)".** A fast command's exit status (and the channel close) could reach the panel in the same network read as the confirmation that the command started, before the panel listened for it; the status was dropped and the command read as failed. The status is now recorded from the moment the channel opens. This affected any quick command on SSH servers, most visibly the login check (`true`).
+- A failed login check now closes its SSH connection instead of leaving an idle session open on the server.
+- Command failures say why: exit code, the signal that killed the command, or that the server closed the channel without an exit status (with the usual causes), plus the last lines of output.
+
 ## Unreleased — Backup tools in MCP, VPS master name
 
 - **MCP backup tools.** read: `get_backup_status` (storage without keys, backup key, panel schedule, each project's policy and last run), `list_backup_runs`, `get_backup_run` (masked log tail), `get_project_backup` (policy + available targets), `list_backup_snapshots`. deploy: `run_backup` (project or panel, in the background; refuses without storage or the backup key). admin: `set_project_backup` (only the given fields change). Storage, the backup key and restores stay in the UI.

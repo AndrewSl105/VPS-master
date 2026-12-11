@@ -14,6 +14,8 @@ export interface TestSshServer {
   fingerprint: string;
   /** Every command string the server was asked to exec. */
   commands: string[];
+  /** Open client connections right now. */
+  connections(): number;
   close(): Promise<void>;
 }
 
@@ -27,7 +29,15 @@ const fp = (pub: string) => {
  * <home>/.ssh/authorized_keys, exec runs the command with the local `sh` (HOME = a temp dir, plus a
  * variable that must never reach the command), and direct-streamlocal forwarding to local sockets.
  */
-export async function startTestSshServer(opts: { password: string; hostKey?: { privateKey: string; publicKey: string } }): Promise<TestSshServer> {
+export async function startTestSshServer(opts: {
+  password: string;
+  hostKey?: { privateKey: string; publicKey: string };
+  /**
+   * 'signal': every command ends with exit-signal KILL; 'silent': the channel closes without an exit
+   * status; 'instant': exit status 0 and close are sent with the exec reply, in one write.
+   */
+  exec?: "run" | "signal" | "silent" | "instant";
+}): Promise<TestSshServer> {
   const hostKey = opts.hostKey ?? (await generateDeployKey("test-host"));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "panel-ssh-home-"));
   const commands: string[] = [];
@@ -66,6 +76,17 @@ export async function startTestSshServer(opts: { password: string; hostKey?: { p
         session.on("exec", (acceptExec, _reject, info) => {
           commands.push(info.command);
           const ch = acceptExec();
+          if (opts.exec === "instant") {
+            ch.exit(0);
+            ch.end();
+            return;
+          }
+          if (opts.exec === "signal" || opts.exec === "silent") {
+            ch.stderr.write("killed by policy\n");
+            if (opts.exec === "signal") ch.exit("KILL", false, "");
+            ch.end();
+            return;
+          }
           const child = spawn("/bin/sh", ["-c", info.command], {
             env: { HOME: home, PATH: process.env.PATH, PANEL_SECRET_LEAK: "must-not-be-seen" },
             stdio: ["pipe", "pipe", "pipe"],
@@ -99,6 +120,7 @@ export async function startTestSshServer(opts: { password: string; hostKey?: { p
     home,
     fingerprint: fp(hostKey.publicKey),
     commands,
+    connections: () => conns.size,
     close: () =>
       new Promise<void>((r) => {
         for (const c of conns) c.end();

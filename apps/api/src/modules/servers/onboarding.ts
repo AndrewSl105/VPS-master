@@ -4,6 +4,7 @@ import { ONBOARDING_STEPS, type OnboardingEvent, type OnboardingState, type Onbo
 import { db } from "../../db/client";
 import { servers } from "../../db/schema";
 import { decrypt, encrypt } from "../../lib/crypto";
+import type { RunResult } from "../../lib/exec";
 import { dockerOf } from "../../lib/docker";
 import { nodes } from "../../nodes/registry";
 import { humanizeSshError, probeHostKey, SshTransport, type SshAuth } from "../../nodes/ssh";
@@ -34,6 +35,38 @@ export interface OnboardingOptions {
   restoreProjects?: boolean;
   /** Tests: run only these steps. */
   onlySteps?: OnboardingStep[];
+}
+
+
+/**
+ * A transport whose login can run commands (`true` as the login user). On failure the connection is
+ * closed, so no idle session stays open on the server.
+ */
+export async function openCheckedTransport(opts: ConstructorParameters<typeof SshTransport>[0]): Promise<SshTransport> {
+  const t = new SshTransport(opts);
+  try {
+    const r = await t.execUser("true", []);
+    if (r.code !== 0) throw new StepFailure(`The server accepted the login but cannot run commands: ${commandFailure(r)}`);
+    return t;
+  } catch (err) {
+    await t.close().catch(() => undefined);
+    throw err;
+  }
+}
+
+/** Why a remote command failed, in words: exit code, signal or a closed channel, plus its output. */
+export function commandFailure(r: RunResult): string {
+  const out = (r.stderr.trim() || r.stdout.trim()).split("\n").slice(-5).join(" ").slice(0, 500);
+  let why: string;
+  if (r.timedOut) why = "the command timed out";
+  else if (r.signal) why = `the command was killed by signal ${r.signal}`;
+  else if (r.noExitStatus)
+    why =
+      "the server closed the command channel without reporting an exit status. Usual causes: a ForceCommand or restricted shell for this user in sshd_config, " +
+      "a login script that ends the session, or a security tool on the server that kills non-interactive commands";
+  else if (/Lost connection/.test(r.stderr)) why = "the SSH connection dropped while the command ran";
+  else why = `exit code ${r.code}`;
+  return out ? `${why}. Output: ${out}` : `${why}.`;
 }
 
 class StepFailure extends Error {}
@@ -201,21 +234,18 @@ export class OnboardingJob {
 
   private async ok(cmd: string, args: string[], opts: Parameters<SshTransport["exec"]>[2] = {}) {
     const r = await this.transport().exec(cmd, args, opts);
-    if (r.code !== 0) throw new StepFailure(`${cmd} ${args[0] ?? ""} failed: ${(r.stderr || r.stdout).trim().split("\n").slice(-3).join(" ") || `exit code ${r.code}`}`);
+    if (r.code !== 0) throw new StepFailure(`${cmd} ${args[0] ?? ""} failed: ${commandFailure(r)}`);
     return r;
   }
 
   private async newTransport(auth: SshAuth, useSudo: boolean): Promise<SshTransport> {
     const row = this.row();
-    const t = new SshTransport({
+    return openCheckedTransport({
       serverId: row.id,
       target: { host: row.host!, port: row.port ?? 22, username: row.username!, auth, hostKeyFingerprint: row.hostKeyFingerprint },
       useSudo,
       dataDir: row.dataDir,
     });
-    const r = await t.execUser("true", []);
-    if (r.code !== 0) throw new StepFailure(`The server accepted the login but cannot run commands (exit ${r.code}): ${r.stderr.trim()}`);
-    return t;
   }
 
   private readonly steps: Record<OnboardingStep, () => Promise<void>> = {

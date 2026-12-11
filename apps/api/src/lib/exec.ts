@@ -24,6 +24,10 @@ export interface RunResult {
   stderr: string;
   aborted: boolean;
   timedOut: boolean;
+  /** SSH only: the signal that ended the remote command (code is then -1). */
+  signal?: string | null;
+  /** SSH only: the channel closed without the server reporting an exit status or a signal. */
+  noExitStatus?: boolean;
 }
 
 export class CommandError extends Error {

@@ -164,3 +164,54 @@ describe("SshTransport", () => {
     await imposter.close();
   });
 });
+
+describe("commands that end without an exit code", () => {
+  for (const mode of ["signal", "silent"] as const) {
+    it(`${mode}: the result says why, and a failed connect check closes the connection`, async () => {
+      const { openCheckedTransport, commandFailure } = await import("../src/modules/servers/onboarding");
+      const srv = await startTestSshServer({ password: PASSWORD, exec: mode });
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "panel-node-root-"));
+      const opts = {
+        serverId: `s-${mode}`,
+        target: { host: "127.0.0.1", port: srv.port, username: "root", auth: { password: PASSWORD }, hostKeyFingerprint: srv.fingerprint },
+        useSudo: false,
+        dataDir: root,
+      };
+      try {
+        const t = new SshTransport(opts);
+        const r = await t.execUser("true", []);
+        await t.close();
+        expect(r.code).toBe(-1);
+        if (mode === "signal") {
+          expect(r.signal).toBe("SIGKILL");
+          expect(commandFailure(r)).toMatch(/killed by signal SIGKILL\. Output: killed by policy/);
+        } else {
+          expect(r.noExitStatus).toBe(true);
+          expect(commandFailure(r)).toMatch(/without reporting an exit status.*ForceCommand.*Output: killed by policy/);
+        }
+
+        await expect(openCheckedTransport(opts)).rejects.toThrow(/cannot run commands: the (command was killed|server closed)/);
+        await new Promise((res) => setTimeout(res, 100));
+        expect(srv.connections()).toBe(0);
+      } finally {
+        await srv.close();
+      }
+    });
+  }
+});
+
+it("keeps the exit status of a command that finishes before the exec reply is processed", async () => {
+  const srv = await startTestSshServer({ password: PASSWORD, exec: "instant" });
+  const t = new SshTransport({
+    serverId: "s-instant",
+    target: { host: "127.0.0.1", port: srv.port, username: "root", auth: { password: PASSWORD }, hostKeyFingerprint: srv.fingerprint },
+    useSudo: false,
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), "panel-node-root-")),
+  });
+  try {
+    for (let i = 0; i < 20; i++) expect((await t.execUser("true", [])).code).toBe(0);
+  } finally {
+    await t.close();
+    await srv.close();
+  }
+});

@@ -190,6 +190,12 @@ export function buildRemoteCommand(cmd: string, args: string[], opts: { cwd?: st
 
 // ───────────── Transport ─────────────
 
+interface ChannelExit {
+  seen: boolean;
+  code: number | null;
+  signal: string | null;
+}
+
 /** sshd's default MaxSessions is 10 per connection; keep one spare. */
 const MAX_SESSIONS_PER_CONN = 9;
 const MAX_CONNS = 4;
@@ -315,15 +321,33 @@ export class SshTransport implements NodeTransport {
     }
   }
 
-  /** Raw command string on a session channel. */
-  private async channel(command: string, opts: { pty?: boolean } = {}): Promise<{ ch: ClientChannel; client: Client; release: () => void }> {
+  /**
+   * Raw command string on a session channel. The exit status and the close are recorded from the
+   * moment the channel opens: a fast command's exit-status and close can arrive in the same read as
+   * the exec confirmation, before the caller's code after `await` gets to add listeners.
+   */
+  private async channel(
+    command: string,
+    opts: { pty?: boolean } = {},
+  ): Promise<{ ch: ClientChannel; client: Client; release: () => void; exit: ChannelExit; closed: Promise<void> }> {
     const { client, release } = await this.session();
     try {
+      const exit: ChannelExit = { seen: false, code: null, signal: null };
+      let closed!: Promise<void>;
       const ch = await new Promise<ClientChannel>((resolve, reject) =>
-        client.exec(command, opts.pty ? { pty: true } : {}, (err, ch) => (err ? reject(err) : resolve(ch))),
+        client.exec(command, opts.pty ? { pty: true } : {}, (err, ch) => {
+          if (err) return reject(err);
+          ch.on("exit", (c: number | null, sig?: string) => {
+            exit.seen = true;
+            exit.code = c;
+            exit.signal = sig ?? null;
+          });
+          closed = new Promise((r) => ch.once("close", () => r()));
+          ch.once("close", release);
+          resolve(ch);
+        }),
       );
-      ch.once("close", release);
-      return { ch, client, release };
+      return { ch, client, release, exit, closed };
     } catch (err) {
       release();
       throw err;
@@ -351,7 +375,7 @@ export class SshTransport implements NodeTransport {
     const keep = opts.keepBytes ?? 256 * 1024;
     const command = buildRemoteCommand(cmd, args, { cwd: opts.cwd, env: opts.env, sudo });
     if (opts.signal?.aborted) return { result: { code: -1, stdout: "", stderr: "", aborted: true, timedOut: false }, stdoutBuf: null };
-    const { ch, client } = await this.channel(command);
+    const { ch, client, exit, closed: channelClosed } = await this.channel(command);
 
     return new Promise((resolve) => {
       // The SSH connection dropping mid-command (server rebooted, network gone) must read as such.
@@ -364,7 +388,6 @@ export class SshTransport implements NodeTransport {
       let outBytes = 0;
       let aborted = false;
       let timedOut = false;
-      let code: number | null = null;
       let pgid: number | null = null;
       let killRequested = false;
       let closed = false;
@@ -436,13 +459,10 @@ export class SshTransport implements NodeTransport {
         }
         if (text) emit("err", text);
       });
-      ch.on("exit", (c: number | null) => {
-        code = c;
-      });
-      ch.once("close", () => {
+      void channelClosed.then(() => {
         closed = true;
         client.removeListener("close", onConnClose);
-        if (lost && code === null && !aborted) stderr += "\nLost connection to the server";
+        if (lost && !exit.seen && !aborted) stderr += "\nLost connection to the server";
         if (timer) clearTimeout(timer);
         opts.signal?.removeEventListener("abort", onAbort);
         if (!markerDone && errHead) emit("err", errHead);
@@ -452,7 +472,10 @@ export class SshTransport implements NodeTransport {
           if (partial.out) opts.onLine(partial.out, "out");
           if (partial.err) opts.onLine(partial.err, "err");
         }
-        resolve({ result: { code: code ?? -1, stdout, stderr, aborted, timedOut }, stdoutBuf: raw ? Buffer.concat(outChunks) : null });
+        resolve({
+          result: { code: exit.code ?? -1, stdout, stderr, aborted, timedOut, signal: exit.signal, noExitStatus: !exit.seen && !lost && !aborted && !timedOut },
+          stdoutBuf: raw ? Buffer.concat(outChunks) : null,
+        });
       });
 
       if (typeof opts.input === "string") ch.end(opts.input);
