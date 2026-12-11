@@ -1,6 +1,8 @@
-import { demuxDockerLogs, docker } from "../../lib/docker";
+import { demuxDockerLogs, dockerOf } from "../../lib/docker";
+import { LOCAL_SERVER_ID } from "../../nodes/registry";
 
-const CADDY_CONTAINER = process.env.CADDY_CONTAINER ?? "panel-caddy";
+/** Caddy's container name: the panel's own stack on local, the node stack elsewhere. */
+const caddyContainerOf = (serverId: string) => (serverId === LOCAL_SERVER_ID ? (process.env.CADDY_CONTAINER ?? "panel-caddy") : "panel-node-caddy");
 
 /**
  * Not real failures: a config reload (e.g. adding another domain) cancels in-flight issuance and Caddy
@@ -28,13 +30,13 @@ export function humanizeAcmeError(raw: string): string {
 }
 
 /**
- * Latest certificate error per hostname from Caddy's JSON logs (last 6 h). Only errors newer than a
+ * Latest certificate error per hostname from a node's Caddy JSON logs (last 6 h). Only errors newer than a
  * successful "certificate obtained" for the same hostname count.
  */
-export async function caddyCertErrors(): Promise<Map<string, { message: string; at: number }>> {
+export async function caddyCertErrors(serverId: string): Promise<Map<string, { message: string; at: number }>> {
   let raw: Buffer;
   try {
-    raw = (await docker.getContainer(CADDY_CONTAINER).logs({
+    raw = (await dockerOf(serverId).getContainer(caddyContainerOf(serverId)).logs({
       stdout: true,
       stderr: true,
       since: Math.floor(Date.now() / 1000) - 6 * 3600,

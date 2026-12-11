@@ -1,10 +1,13 @@
-import fs from "node:fs";
 import path from "node:path";
-import { run, runOk, type RunOptions } from "../../lib/exec";
+import { CommandError, type RunResult } from "../../lib/exec";
 import { insideRepo, projectPaths } from "../../lib/paths";
+import { nodes } from "../../nodes/registry";
+import type { NodeExecOptions } from "../../nodes/types";
 
 export interface ComposeProjectRef {
   slug: string;
+  /** Node the project runs on; compose runs there, with paths on that node. */
+  serverId: string;
   rootDir: string;
   composePath: string;
 }
@@ -20,31 +23,44 @@ export interface ComposeService {
   networks?: Record<string, unknown> | null;
 }
 
+/** Paths of a project's compose files on its node. */
 export function composeLocation(p: ComposeProjectRef) {
-  const { repo, override } = projectPaths(p.slug);
+  const { repo, override } = projectPaths(nodes.get(p.serverId), p.slug);
   const composeFile = insideRepo(repo, p.rootDir, p.composePath);
-  const projectDir = path.dirname(composeFile);
-  return { repo, composeFile, projectDir, envFile: path.join(projectDir, ".env"), override };
+  const projectDir = path.posix.dirname(composeFile);
+  return { repo, composeFile, projectDir, envFile: path.posix.join(projectDir, ".env"), override };
 }
 
 /** Base `docker compose` args for a project; adds the panel override file when it exists. */
-export function composeArgs(p: ComposeProjectRef, withOverride = true): string[] {
+export async function composeArgs(p: ComposeProjectRef, withOverride = true): Promise<string[]> {
   const loc = composeLocation(p);
   const args = ["compose", "-p", p.slug, "--project-directory", loc.projectDir, "-f", loc.composeFile];
-  if (withOverride && fs.existsSync(loc.override)) args.push("-f", loc.override);
+  if (withOverride && (await nodes.get(p.serverId).fs.exists(loc.override))) args.push("-f", loc.override);
   return args;
 }
 
-/** Compose must never see the panel's own environment (shell env beats .env in compose precedence). */
-const composeEnv: RunOptions = { cleanEnv: true, env: { DOCKER_CLI_HINTS: "false", COMPOSE_ANSI: "never" } };
+/**
+ * Compose must never see the panel's own environment (shell env beats .env in compose precedence).
+ * Transports always run commands with a clean env; these are the only extra variables.
+ */
+const COMPOSE_ENV = { DOCKER_CLI_HINTS: "false", COMPOSE_ANSI: "never" };
 
-export function compose(p: ComposeProjectRef, args: string[], opts: RunOptions = {}, withOverride = true) {
-  return runOk("docker", [...composeArgs(p, withOverride), ...args], {
+function failIfNonZero(args: string[], res: RunResult): RunResult {
+  if (res.code === 0) return res;
+  const detail = (res.stderr || res.stdout).trim().split("\n").slice(-5).join("\n");
+  const why = res.aborted ? "cancelled" : res.timedOut ? "timed out" : `exit code ${res.code}`;
+  throw new CommandError(`docker ${args[0] ?? ""} failed (${why})${detail ? `: ${detail}` : ""}`, res);
+}
+
+/** `docker compose …` on the project's node; throws CommandError on a non-zero exit. */
+export async function compose(p: ComposeProjectRef, args: string[], opts: NodeExecOptions = {}, withOverride = true) {
+  const full = [...(await composeArgs(p, withOverride)), ...args];
+  const res = await nodes.get(p.serverId).exec("docker", full, {
     timeoutMs: 60 * 60_000,
-    ...composeEnv,
     ...opts,
-    env: { ...composeEnv.env, ...opts.env },
+    env: { ...COMPOSE_ENV, ...opts.env },
   });
+  return failIfNonZero(full, res);
 }
 
 export async function composeConfig(p: ComposeProjectRef, interpolate = true): Promise<Record<string, ComposeService>> {
@@ -56,9 +72,9 @@ export async function composeConfig(p: ComposeProjectRef, interpolate = true): P
 }
 
 export async function composeServiceNames(p: ComposeProjectRef): Promise<string[]> {
-  const res = await run("docker", [...composeArgs(p, false), "config", "--services", "--no-interpolate"], {
+  const res = await nodes.get(p.serverId).exec("docker", [...(await composeArgs(p, false)), "config", "--services", "--no-interpolate"], {
     timeoutMs: 60_000,
-    ...composeEnv,
+    env: COMPOSE_ENV,
   });
   if (res.code !== 0) throw new Error((res.stderr || res.stdout).trim().split("\n").slice(-3).join(" "));
   return res.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
@@ -68,7 +84,7 @@ export async function composeServiceNames(p: ComposeProjectRef): Promise<string[
  * Override that pins built services to their per-commit snapshot tags, and attaches services that
  * have a domain to the shared `panel_proxy` network (keeping their existing networks).
  */
-export function writeOverride(
+export async function writeOverride(
   p: ComposeProjectRef,
   imageTags: Record<string, string>,
   proxied: { service: string; alias: string; networks: string[] }[] = [],
@@ -84,9 +100,9 @@ export function writeOverride(
   const doc: Record<string, unknown> = { services };
   if (proxied.length) doc.networks = { panel_proxy: { external: true, name: "panel_proxy" } };
   // JSON is valid YAML.
-  fs.writeFileSync(override, JSON.stringify(doc, null, 2), { mode: 0o600 });
+  await nodes.get(p.serverId).fs.writeFile(override, JSON.stringify(doc, null, 2), 0o600);
 }
 
-export function removeOverride(p: ComposeProjectRef) {
-  fs.rmSync(composeLocation(p).override, { force: true });
+export async function removeOverride(p: ComposeProjectRef) {
+  await nodes.get(p.serverId).fs.rm(composeLocation(p).override);
 }

@@ -385,6 +385,8 @@ export interface CleanupPlan {
 
 export interface CleanupRunDto {
   id: string;
+  /** Server the cleanup ran on. */
+  serverId: string;
   trigger: "schedule" | "manual" | "post_deploy";
   dryRun: boolean;
   startedAt: string;
@@ -490,9 +492,11 @@ export interface ApiTokenDto {
 }
 
 export interface AlertDto {
-  kind: "disk" | "ram" | "domain_down" | "cert_expiring" | "domain_dns";
+  kind: "disk" | "ram" | "domain_down" | "cert_expiring" | "domain_dns" | "server_offline";
   /** Hostname for domain alerts. */
   subject: string | null;
+  /** Server the alert is about (host and server alerts); null for domain alerts. */
+  serverId: string | null;
   value: number;
   message: string;
 }

@@ -1,5 +1,6 @@
 import type Docker from "dockerode";
-import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, docker } from "../../lib/docker";
+import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, dockerOf } from "../../lib/docker";
+import { nodes } from "../../nodes/registry";
 
 export interface ContainerSample {
   t: number;
@@ -35,18 +36,30 @@ interface RawStats {
 
 const RING = 60;
 
-/** Polls `docker stats` (one-shot, in parallel) for running containers every 10s; keeps latest + short history. */
+type Listener = (serverId: string, samples: ContainerSample[]) => void;
+
+/**
+ * Polls `docker stats` (one-shot, in parallel) for running containers of one node every 10s; keeps
+ * latest + short history.
+ */
 class ContainerStatsCollector {
   private latestById = new Map<string, ContainerSample>();
   private totals = new Map<string, Totals>();
   private restarts = new Map<string, { restartCount: number; startedAt: string | null }>();
   /** Per compose project: summed CPU% history for sparklines. */
   private projectRing = new Map<string, number[]>();
-  private listeners = new Set<(samples: ContainerSample[]) => void>();
   private running = false;
+  private started = false;
   private tick = 0;
 
+  constructor(
+    readonly serverId: string,
+    private emit: Listener,
+  ) {}
+
   start(intervalMs = 10_000) {
+    if (this.started) return;
+    this.started = true;
     const tick = () => {
       if (this.running) return;
       this.running = true;
@@ -58,12 +71,8 @@ class ContainerStatsCollector {
     setInterval(tick, intervalMs).unref();
   }
 
-  onSamples(fn: (s: ContainerSample[]) => void) {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  }
-
   private async collect() {
+    const docker = dockerOf(this.serverId);
     const list = await docker.listContainers({ all: true });
     const running = list.filter((c) => c.State === "running");
     const now = Date.now();
@@ -102,12 +111,12 @@ class ContainerStatsCollector {
     }
     for (const ring of this.projectRing.values()) while (ring.length > RING) ring.shift();
 
-    for (const fn of this.listeners) fn(samples);
+    this.emit(this.serverId, samples);
   }
 
   private async sampleOne(c: Docker.ContainerInfo, now: number): Promise<ContainerSample | null> {
     try {
-      const s = (await docker.getContainer(c.Id).stats({ stream: false })) as unknown as RawStats;
+      const s = (await dockerOf(this.serverId).getContainer(c.Id).stats({ stream: false })) as unknown as RawStats;
       const cpuDelta = s.cpu_stats.cpu_usage.total_usage - s.precpu_stats.cpu_usage.total_usage;
       const sysDelta = (s.cpu_stats.system_cpu_usage ?? 0) - (s.precpu_stats.system_cpu_usage ?? 0);
       const cpus = s.cpu_stats.online_cpus ?? s.cpu_stats.cpu_usage.percpu_usage?.length ?? 1;
@@ -171,4 +180,36 @@ class ContainerStatsCollector {
   }
 }
 
-export const containerStats = new ContainerStatsCollector();
+/** One collector per node; listeners get every node's batches with its server id. */
+class ContainerStatsCollectors {
+  private collectors = new Map<string, ContainerStatsCollector>();
+  private listeners = new Set<Listener>();
+
+  for(serverId: string): ContainerStatsCollector {
+    let c = this.collectors.get(serverId);
+    if (!c) {
+      c = new ContainerStatsCollector(serverId, (id, samples) => {
+        for (const fn of this.listeners) fn(id, samples);
+      });
+      this.collectors.set(serverId, c);
+    }
+    return c;
+  }
+
+  startAll(intervalMs = 10_000) {
+    for (const id of nodes.ids()) {
+      try {
+        this.for(id).start(intervalMs);
+      } catch {
+        /* transport not available (yet) */
+      }
+    }
+  }
+
+  onSamples(fn: Listener) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+}
+
+export const containerStats = new ContainerStatsCollectors();

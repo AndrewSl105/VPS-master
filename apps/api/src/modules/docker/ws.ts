@@ -2,7 +2,13 @@ import { PassThrough } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import type { ContainerLogLine } from "@panel/shared";
 import { audit } from "../../lib/audit";
-import { docker, SYSTEM_LABEL } from "../../lib/docker";
+import { dockerOf, SYSTEM_LABEL } from "../../lib/docker";
+import { LOCAL_SERVER_ID } from "../../nodes/registry";
+
+/** `?server=` of a container WebSocket (default: the local node). */
+function dockerFor(query: { server?: string }) {
+  return dockerOf(query.server || LOCAL_SERVER_ID);
+}
 import { maskText } from "../deploy/log";
 import { getSetting } from "../settings/service";
 import { secretValuesFor } from "./routes";
@@ -11,11 +17,13 @@ const TAILS = new Set([100, 500, 2000]);
 
 export async function dockerWsRoutes(app: FastifyInstance) {
   /** Live container logs: initial tail, then follow. Lines are batched every 100ms; known secrets masked. */
-  app.get<{ Params: { id: string }; Querystring: { tail?: string } }>("/ws/containers/:id/logs", { websocket: true }, async (socket, req) => {
+  app.get<{ Params: { id: string }; Querystring: { tail?: string; server?: string } }>("/ws/containers/:id/logs", { websocket: true }, async (socket, req) => {
     const tailN = Number(req.query.tail);
     const tail = TAILS.has(tailN) ? tailN : 500;
     let info;
+    let docker;
     try {
+      docker = dockerFor(req.query);
       info = await docker.getContainer(req.params.id).inspect();
     } catch {
       socket.close(4404, "not found");
@@ -72,7 +80,7 @@ export async function dockerWsRoutes(app: FastifyInstance) {
    * Interactive shell (xterm.js). Disabled unless enabled in Settings → Security.
    * Client → server: JSON {type:"input",data} | {type:"resize",cols,rows}. Server → client: raw output.
    */
-  app.get<{ Params: { id: string } }>("/ws/containers/:id/exec", { websocket: true }, async (socket, req) => {
+  app.get<{ Params: { id: string }; Querystring: { server?: string } }>("/ws/containers/:id/exec", { websocket: true }, async (socket, req) => {
     // Attach the listener immediately: the client may type before the exec session is ready.
     type Msg = { type: string; data?: string; cols?: number; rows?: number };
     const pending: Msg[] = [];
@@ -93,7 +101,9 @@ export async function dockerWsRoutes(app: FastifyInstance) {
       return;
     }
     let info;
+    let docker;
     try {
+      docker = dockerFor(req.query);
       info = await docker.getContainer(req.params.id).inspect();
     } catch {
       socket.close(4404, "not found");

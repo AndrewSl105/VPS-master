@@ -9,7 +9,8 @@ export interface RunOptions {
   timeoutMs?: number;
   /** Max bytes of stdout/stderr kept in the result (tail). */
   keepBytes?: number;
-  input?: string;
+  /** stdin: a string, or a stream piped in (e.g. a tar archive). */
+  input?: string | NodeJS.ReadableStream;
   /**
    * Don't inherit the panel's environment (it holds PANEL_MASTER_KEY etc.). Only PATH/HOME plus `env`.
    * Use for anything that interpolates env (docker compose) or runs user-controlled code.
@@ -84,7 +85,13 @@ export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise
     };
     child.stdout?.on("data", handle("out"));
     child.stderr?.on("data", handle("err"));
-    if (opts.input !== undefined) child.stdin?.end(opts.input);
+    if (typeof opts.input === "string") child.stdin?.end(opts.input);
+    else if (opts.input) {
+      // A child that exits early closes stdin; don't crash on EPIPE, the exit code tells the story.
+      child.stdin?.on("error", () => {});
+      opts.input.on("error", (err) => child.stdin?.destroy(err as Error));
+      opts.input.pipe(child.stdin!);
+    }
 
     child.on("error", (err) => {
       if (timer) clearTimeout(timer);

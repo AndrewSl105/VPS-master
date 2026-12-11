@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased — Readable logs
+## Unreleased
+
+### Multi-server, phase 1: node abstraction (no behaviour change)
+
+Groundwork for deploying to several servers (see `docs/MULTI_SERVER.md`). The machine the panel runs on becomes the server `local`; everything keeps working exactly as before.
+
+- **Servers in the database** (migration `0005_servers`): `servers` and `server_join_tokens` tables; `projects.server_id` (every existing project → `local`); `server_id` on `host_metrics` / `container_metrics` (history copied to `local`), `alerts` (+ new kind `server_offline`), `cleanup_policies` (server-level policy slot), `cleanup_runs`.
+- Migrations now run with foreign key enforcement off and a `foreign_key_check` afterwards, so table rebuilds can never cascade-delete deployments, domains or env vars.
+- **`apps/api/src/nodes/`**: `NodeTransport` interface (exec with a clean env, fs limited to the node's project directories, sockets, PTY, raw host stats, allowlisted host files), `LocalTransport` (the previous behaviour) and the node registry (`nodes.get/docker/forProject/status`, 30 s health check). The ssh and agent transports come in later phases.
+- The Docker singleton is gone: every module asks for the Docker client of a server; the container list cache, host sampler, container stats, metrics, disk/RAM alerts, Caddy sync (per-node config; the panel's domain only on the panel's node), certificate checks, DNS expectations, cleanup and the server shell are all per server.
+- Docker API routes are also available as `/api/servers/:serverId/containers|images|volumes|networks|system/…`. The old `/api/containers` … paths stay as aliases for `local` (deprecated, removed after one minor version). Metrics, cleanup, container WebSockets and the server shell accept `?server=` (default `local`).
+- Host metric parsers (`/proc/stat`, `meminfo`, `loadavg`, `net/dev`, statfs/df) moved to `packages/shared/src/host-stats.ts` as pure functions with tests.
+- Deploy logs start with `Server: <name> (<transport>)`.
+- Fix: ids (ULID) created within the same millisecond now sort in creation order (the audit log could show two same-millisecond entries in the wrong order).
+
+### Readable logs
 
 - **Project → Logs redesigned**: a dark log viewer that explains what's happening. Requests-per-minute histogram for the last 30 min (stacked 2xx/3xx/4xx/5xx, median response time, click a bar to show that minute), status filter with live counts, search with filters (`status:>=400`, `status:5xx`, `path:/videos`, `ip:91.123.*`, `method:POST`, `level:warn`, `service:`, `-term`), table with status/method/path/size/duration/client, and a details panel with a plain-language explanation, local + UTC time, browser, client IP ("· you"), "Only this path", "Copy as curl" and the raw line.
 - Repeated identical requests collapse into one row ("×11 identical requests every ~2s — looks like page polling"); 5xx rows show the error the service logged; response size changes are noted.

@@ -3,9 +3,9 @@ import type Docker from "dockerode";
 import { describeCron, nextRun, type CleanupItem, type CleanupPlan, type CleanupPolicyDto, type CleanupPolicyInput, type CleanupRunDto } from "@panel/shared";
 import { db } from "../../db/client";
 import { cleanupPolicies, cleanupRuns, deployments, projects } from "../../db/schema";
-import { COMPOSE_PROJECT_LABEL, docker, invalidateContainerCache, SYSTEM_LABEL } from "../../lib/docker";
-import { run } from "../../lib/exec";
+import { COMPOSE_PROJECT_LABEL, dockerOf, invalidateContainerCache, SYSTEM_LABEL } from "../../lib/docker";
 import { ulid } from "../../lib/ids";
+import { nodes } from "../../nodes/registry";
 import { generalSettings } from "../settings/routes";
 
 const DAY = 86_400_000;
@@ -22,8 +22,11 @@ export const DEFAULT_POLICY: CleanupPolicyInput = {
 
 type PolicyRow = typeof cleanupPolicies.$inferSelect;
 
+/** The global row: neither a project nor a server policy. */
+const isGlobalRow = and(isNull(cleanupPolicies.projectId), isNull(cleanupPolicies.serverId));
+
 export function globalPolicy(): CleanupPolicyInput {
-  const row = db.select().from(cleanupPolicies).where(isNull(cleanupPolicies.projectId)).get();
+  const row = db.select().from(cleanupPolicies).where(isGlobalRow).get();
   if (!row) return DEFAULT_POLICY;
   return {
     schedule: row.schedule,
@@ -49,7 +52,7 @@ export function policyDto(): CleanupPolicyDto {
 }
 
 export function saveGlobalPolicy(p: CleanupPolicyInput) {
-  const existing = db.select().from(cleanupPolicies).where(isNull(cleanupPolicies.projectId)).get();
+  const existing = db.select().from(cleanupPolicies).where(isGlobalRow).get();
   const values = { ...p, updatedAt: new Date() };
   if (existing) db.update(cleanupPolicies).set(values).where(eq(cleanupPolicies.id, existing.id)).run();
   else db.insert(cleanupPolicies).values({ id: ulid(), projectId: null, ...values }).run();
@@ -85,12 +88,16 @@ interface DfCache {
 }
 
 /**
- * Build the list of things a cleanup would remove. Never volumes; never the panel's own
+ * Build the list of things a cleanup on one server would remove. Never volumes; never the panel's own
  * containers/images; never images used by any container (running or stopped).
  */
-export async function planCleanup(opts: { policy?: CleanupPolicyInput; onlyProjectId?: string; snapshotsOnly?: boolean } = {}): Promise<CleanupPlan> {
+export async function planCleanup(
+  serverId: string,
+  opts: { policy?: CleanupPolicyInput; onlyProjectId?: string; snapshotsOnly?: boolean } = {},
+): Promise<CleanupPlan> {
   const policy = opts.policy ?? globalPolicy();
   const now = Date.now();
+  const docker = dockerOf(serverId);
   const [df, containers] = await Promise.all([
     docker.df() as Promise<{ Images?: DfImage[]; BuildCache?: DfCache[] }>,
     docker.listContainers({ all: true, size: true }),
@@ -100,8 +107,10 @@ export async function planCleanup(opts: { policy?: CleanupPolicyInput; onlyProje
   const system = new Set(containers.filter((c) => c.Labels?.[SYSTEM_LABEL] === "system").map((c) => c.ImageID));
   const isSystemImage = (i: DfImage) => system.has(i.Id);
   const freed = (i: DfImage) => Math.max(0, i.Size - Math.max(0, i.SharedSize));
-  const allProjects = db.select({ id: projects.id, slug: projects.slug, name: projects.name }).from(projects).all();
-  const panelSlugs = new Set(allProjects.map((p) => p.slug));
+  const everyProject = db.select({ id: projects.id, slug: projects.slug, name: projects.name, serverId: projects.serverId }).from(projects).all();
+  // Snapshots only of projects on this server; any panel slug still protects its images/containers.
+  const allProjects = everyProject.filter((p) => p.serverId === serverId);
+  const panelSlugs = new Set(everyProject.map((p) => p.slug));
   const items: CleanupItem[] = [];
 
   // 1. Rollback snapshots beyond N per project.
@@ -217,13 +226,21 @@ function finish(items: CleanupItem[]): CleanupPlan {
 let running = false;
 export const isCleanupRunning = () => running;
 
-/** Re-plan and remove. Records a run (skipped when a post-deploy pass found nothing). */
-export async function runCleanup(trigger: "schedule" | "manual" | "post_deploy", opts: { onlyProjectId?: string; snapshotsOnly?: boolean } = {}): Promise<CleanupRunDto | null> {
+/**
+ * Re-plan and remove on one server. Records a run (skipped when a post-deploy pass found nothing).
+ * One cleanup at a time across all servers (the scheduler walks them in turn).
+ */
+export async function runCleanup(
+  serverId: string,
+  trigger: "schedule" | "manual" | "post_deploy",
+  opts: { onlyProjectId?: string; snapshotsOnly?: boolean } = {},
+): Promise<CleanupRunDto | null> {
   if (running) throw Object.assign(new Error("A cleanup is already running"), { statusCode: 409 });
   running = true;
   const startedAt = new Date();
+  const docker = dockerOf(serverId);
   try {
-    const plan = await planCleanup(opts);
+    const plan = await planCleanup(serverId, opts);
     if (!plan.items.length && trigger === "post_deploy") return null;
     const removed: { kind: string; ref: string; bytes: number }[] = [];
     const errors: { ref: string; message: string }[] = [];
@@ -232,17 +249,17 @@ export async function runCleanup(trigger: "schedule" | "manual" | "post_deploy",
         let bytes = item.bytes;
         if (item.kind === "image" || item.kind === "snapshot") await docker.getImage(item.ref).remove();
         else if (item.kind === "container") await docker.getContainer(item.ref).remove({ v: false });
-        else bytes = await pruneBuildCache(item.ref);
+        else bytes = await pruneBuildCache(serverId, item.ref);
         removed.push({ kind: item.kind, ref: item.label, bytes });
       } catch (err) {
         const e = err as { json?: { message?: string }; message: string };
         errors.push({ ref: item.label, message: (e.json?.message ?? e.message).slice(0, 300) });
       }
     }
-    invalidateContainerCache();
+    invalidateContainerCache(serverId);
     const id = ulid();
     const bytesReclaimed = removed.reduce((n, r) => n + r.bytes, 0);
-    db.insert(cleanupRuns).values({ id, trigger, dryRun: false, startedAt, finishedAt: new Date(), bytesReclaimed, removed, errors }).run();
+    db.insert(cleanupRuns).values({ id, serverId, trigger, dryRun: false, startedAt, finishedAt: new Date(), bytesReclaimed, removed, errors }).run();
     return runDto(db.select().from(cleanupRuns).where(eq(cleanupRuns.id, id)).get()!);
   } finally {
     running = false;
@@ -250,7 +267,7 @@ export async function runCleanup(trigger: "schedule" | "manual" | "post_deploy",
 }
 
 /** Build cache via the CLI (its prune flags differ across API versions). Returns reclaimed bytes. */
-async function pruneBuildCache(ref: string): Promise<number> {
+async function pruneBuildCache(serverId: string, ref: string): Promise<number> {
   const [kind, value] = ref.split(":");
   const tries =
     kind === "age"
@@ -261,7 +278,7 @@ async function pruneBuildCache(ref: string): Promise<number> {
         ];
   let last = "";
   for (const args of tries) {
-    const res = await run("docker", args, { cleanEnv: true, timeoutMs: 10 * 60_000 });
+    const res = await nodes.get(serverId).exec("docker", args, { timeoutMs: 10 * 60_000 });
     if (res.code === 0) return parseReclaimed(res.stdout);
     last = (res.stderr || res.stdout).trim();
   }
@@ -279,6 +296,7 @@ function parseReclaimed(out: string): number {
 export function runDto(r: typeof cleanupRuns.$inferSelect): CleanupRunDto {
   return {
     id: r.id,
+    serverId: r.serverId,
     trigger: r.trigger,
     dryRun: r.dryRun,
     startedAt: r.startedAt.toISOString(),
@@ -289,6 +307,7 @@ export function runDto(r: typeof cleanupRuns.$inferSelect): CleanupRunDto {
   };
 }
 
-export function cleanupHistory(limit = 50): CleanupRunDto[] {
-  return db.select().from(cleanupRuns).orderBy(desc(cleanupRuns.startedAt)).limit(limit).all().map(runDto);
+export function cleanupHistory(limit = 50, serverId?: string): CleanupRunDto[] {
+  const q = db.select().from(cleanupRuns);
+  return (serverId ? q.where(eq(cleanupRuns.serverId, serverId)) : q).orderBy(desc(cleanupRuns.startedAt)).limit(limit).all().map(runDto);
 }

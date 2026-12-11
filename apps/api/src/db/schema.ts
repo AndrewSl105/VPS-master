@@ -40,12 +40,61 @@ export const sessions = sqliteTable("sessions", {
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 }, (t) => [index("sessions_expires_idx").on(t.expiresAt)]);
 
+// ───────────────────────── Servers (nodes) ─────────────────────────
+
+/**
+ * A machine the panel deploys to. `local` (id "local") = the host the panel runs on (Docker socket,
+ * files and Caddy on the same machine). Secrets (`*_enc`) are encrypted with PANEL_MASTER_KEY;
+ * a server's password is never stored anywhere.
+ */
+export const servers = sqliteTable("servers", {
+  id: id(),
+  name: text("name").notNull().unique(),
+  transport: text("transport", { enum: ["local", "ssh", "agent"] }).notNull(),
+  status: text("status", { enum: ["onboarding", "online", "offline", "error", "host_key_mismatch"] }).notNull().default("onboarding"),
+  statusMessage: text("status_message"),
+  // ssh
+  host: text("host"),
+  port: integer("port").default(22),
+  username: text("username"),
+  sshPrivateKeyEnc: text("ssh_private_key_enc"),
+  sshPublicKey: text("ssh_public_key"),
+  hostKeyFingerprint: text("host_key_fingerprint"), // SHA256:...
+  useSudo: integer("use_sudo", { mode: "boolean" }).notNull().default(false),
+  // agent
+  agentPublicKey: text("agent_public_key"),
+  agentVersion: text("agent_version"),
+  // facts
+  publicIpv4: text("public_ipv4"),
+  publicIpv6: text("public_ipv6"),
+  os: text("os"),
+  arch: text("arch"),
+  dockerVersion: text("docker_version"),
+  cpuCount: integer("cpu_count"),
+  memTotal: integer("mem_total"),
+  dataDir: text("data_dir").notNull(), // /var/lib/panel for local, /var/lib/panel-node for the rest
+  lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+/** One-time agent enrollment tokens (sha256 only, TTL 1h). */
+export const serverJoinTokens = sqliteTable("server_join_tokens", {
+  id: id(),
+  tokenHash: text("token_hash").notNull().unique(),
+  serverId: text("server_id"), // set on enroll
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  usedAt: integer("used_at", { mode: "timestamp_ms" }),
+  createdAt: createdAt(),
+});
+
 // ───────────────────────── Projects & deploys ─────────────────────────
 
 export const projects = sqliteTable("projects", {
   id: id(),
   name: text("name").notNull(),
-  slug: text("slug").notNull().unique(), // ^[a-z0-9][a-z0-9-]{0,39}$ → compose -p <slug>
+  slug: text("slug").notNull().unique(), // ^[a-z0-9][a-z0-9-]{0,39}$ → compose -p <slug>; globally unique
+  serverId: text("server_id").notNull().default("local").references(() => servers.id, { onDelete: "restrict" }),
   repoUrl: text("repo_url").notNull(),
   branch: text("branch").notNull().default("main"), // validated: git check-ref-format rules
   composePath: text("compose_path").notNull().default("docker-compose.yml"),
@@ -180,6 +229,8 @@ export const envVersions = sqliteTable("env_versions", {
 /** projectId NULL = global policy (exactly one row). Project rows override non-null fields only. */
 export const cleanupPolicies = sqliteTable("cleanup_policies", {
   id: id(),
+  /** Server-level policy (between global and project). Null for global and project rows. */
+  serverId: text("server_id").unique().references(() => servers.id, { onDelete: "cascade" }),
   projectId: text("project_id").unique().references(() => projects.id, { onDelete: "cascade" }),
   schedule: text("schedule"), // cron expr, evaluated in settings.timezone; null = disabled
   danglingImages: integer("dangling_images", { mode: "boolean" }),
@@ -193,6 +244,7 @@ export const cleanupPolicies = sqliteTable("cleanup_policies", {
 
 export const cleanupRuns = sqliteTable("cleanup_runs", {
   id: id(),
+  serverId: text("server_id").notNull().default("local"),
   trigger: text("trigger", { enum: ["schedule", "manual", "post_deploy"] }).notNull(),
   dryRun: integer("dry_run", { mode: "boolean" }).notNull(),
   startedAt: createdAt(),
@@ -206,6 +258,7 @@ export const cleanupRuns = sqliteTable("cleanup_runs", {
 // resolution: raw (5s host / 10s container, kept 1h) → 1m (24h) → 15m (30d). Rollup job every minute.
 
 export const hostMetrics = sqliteTable("host_metrics", {
+  serverId: text("server_id").notNull(),
   ts: integer("ts").notNull(), // unix ms, bucket start for aggregates
   resolution: text("resolution", { enum: ["raw", "1m", "15m"] }).notNull(),
   cpuPct: real("cpu_pct").notNull(),
@@ -216,9 +269,10 @@ export const hostMetrics = sqliteTable("host_metrics", {
   diskRootUsed: integer("disk_root_used"), diskRootTotal: integer("disk_root_total"),
   diskDockerUsed: integer("disk_docker_used"), diskDockerTotal: integer("disk_docker_total"),
   netRxBps: real("net_rx_bps"), netTxBps: real("net_tx_bps"),
-}, (t) => [primaryKey({ columns: [t.resolution, t.ts] })]);
+}, (t) => [primaryKey({ columns: [t.serverId, t.resolution, t.ts] })]);
 
 export const containerMetrics = sqliteTable("container_metrics", {
+  serverId: text("server_id").notNull(),
   ts: integer("ts").notNull(),
   resolution: text("resolution", { enum: ["raw", "1m", "15m"] }).notNull(),
   containerId: text("container_id").notNull(),
@@ -230,14 +284,16 @@ export const containerMetrics = sqliteTable("container_metrics", {
   netRxBps: real("net_rx_bps"), netTxBps: real("net_tx_bps"),
   blkReadBps: real("blk_read_bps"), blkWriteBps: real("blk_write_bps"),
 }, (t) => [
-  primaryKey({ columns: [t.resolution, t.containerId, t.ts] }),
-  index("container_metrics_project_idx").on(t.composeProject, t.resolution, t.ts),
+  primaryKey({ columns: [t.resolution, t.serverId, t.containerId, t.ts] }),
+  index("container_metrics_project_idx").on(t.serverId, t.composeProject, t.resolution, t.ts),
 ]);
 
 /** Threshold alerts (disk > 85%, RAM > 90% for > 5 min). Open while resolvedAt is null. */
 export const alerts = sqliteTable("alerts", {
   id: id(),
-  kind: text("kind", { enum: ["disk", "ram", "domain_down", "cert_expiring", "domain_dns"] }).notNull(),
+  kind: text("kind", { enum: ["disk", "ram", "domain_down", "cert_expiring", "domain_dns", "server_offline"] }).notNull(),
+  /** Server the alert is about (null for domain alerts). */
+  serverId: text("server_id"),
   /** What the alert is about (hostname for domain alerts). */
   subject: text("subject"),
   value: real("value").notNull(),

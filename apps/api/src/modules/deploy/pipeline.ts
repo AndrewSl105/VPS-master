@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { serializeDotenv, type DeployStep } from "@panel/shared";
@@ -6,8 +5,9 @@ import { db } from "../../db/client";
 import { deployments, domains, projects } from "../../db/schema";
 import { proxyAlias } from "../domains/caddy";
 import { decrypt, encrypt } from "../../lib/crypto";
-import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, containerLogTail, docker, imageExists, invalidateContainerCache } from "../../lib/docker";
-import { ensureDir, projectPaths } from "../../lib/paths";
+import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, containerLogTail, dockerOf, imageExists, invalidateContainerCache } from "../../lib/docker";
+import { ensureDir, panelProjectPaths, projectPaths } from "../../lib/paths";
+import { nodes } from "../../nodes/registry";
 import { latestVersionId, resolveEnv } from "../env/service";
 import { checkout, commitInfo, ensureRepo, fetchRef, gitAuth, hasCommit, revParse, shortSha } from "../git/git";
 import { compose, composeConfig, composeLocation, writeOverride, type ComposeService } from "./compose";
@@ -42,9 +42,9 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
   const project = db.select().from(projects).where(eq(projects.id, dep.projectId)).get();
   if (!project) return;
 
-  const paths = projectPaths(project.slug);
-  ensureDir(paths.logs);
-  const logFile = path.join(paths.logs, `${dep.id}.log`);
+  const panelPaths = panelProjectPaths(project.slug);
+  ensureDir(panelPaths.logs);
+  const logFile = path.join(panelPaths.logs, `${dep.id}.log`);
   const log = new DeployLog(dep.id, logFile);
   update(dep.id, { status: "building", startedAt: new Date(), logPath: logFile });
   log.status("building");
@@ -63,12 +63,19 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     }
   };
   const onLine = (line: string, stream: "out" | "err") => log.line(line, stream);
+  const serverId = project.serverId;
+  const refreshContainers = () => invalidateContainerCache(serverId);
 
   const target = dep.rollbackOfId
     ? db.select().from(deployments).where(eq(deployments.id, dep.rollbackOfId)).get()
     : undefined;
 
   try {
+    const node = nodes.get(serverId);
+    const server = nodes.server(serverId);
+    // Local: the git working copy is the project directory compose runs in (pre-0.11 behaviour).
+    const paths = projectPaths(node, project.slug);
+    log.info(`Server: ${server.name} (${server.transport})`);
     log.info(
       dep.mode === "rollback"
         ? `Rollback to ${shortSha(dep.commitSha ?? "")} (deployment ${dep.rollbackOfId}) — no rebuild`
@@ -79,6 +86,8 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
 
     // 1. Fetch + checkout
     const sha = await step("fetch", async () => {
+      // Git runs on the panel; only the local node shares its filesystem (remote sync: phase 3).
+      if (node.kind !== "local") throw new Error(`Deploying to "${node.kind}" servers is not supported in this version yet`);
       const auth = gitAuth(project);
       log.addSecrets(auth.secrets);
       try {
@@ -110,7 +119,7 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     // 2. Env
     const services = await step("env", async () => {
       const loc = composeLocation(project);
-      if (!fs.existsSync(loc.composeFile)) {
+      if (!(await node.fs.exists(loc.composeFile))) {
         throw new Error(`Compose file not found: ${path.posix.join(project.rootDir, project.composePath)}`);
       }
       let snap: ResolvedSnapshot;
@@ -124,8 +133,7 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
       }
       log.addSecrets(snap.secretKeys.map((k) => snap.vars[k] ?? ""));
       const entries = Object.entries(snap.vars).map(([key, value]) => ({ key, value }));
-      fs.writeFileSync(loc.envFile, serializeDotenv(entries), { mode: 0o600 });
-      fs.chmodSync(loc.envFile, 0o600);
+      await node.fs.writeFile(loc.envFile, serializeDotenv(entries), 0o600);
       update(dep.id, {
         envResolvedEnc: encrypt(JSON.stringify(snap)),
         envVersionId: dep.mode === "rollback" ? (target?.envVersionId ?? null) : latestVersionId(project.id),
@@ -145,7 +153,7 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     if (dep.mode === "rollback") {
       imageTags = target?.imageTags ?? {};
       for (const [svc, ref] of Object.entries(imageTags)) {
-        if (!(await imageExists(ref))) {
+        if (!(await imageExists(serverId, ref))) {
           throw new StepError("tag", new Error(`Snapshot image ${ref} for "${svc}" no longer exists (removed by cleanup?)`));
         }
       }
@@ -170,7 +178,7 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
         for (const [name, svc] of buildable) {
           const source = svc.image ?? `${project.slug}-${name}`;
           const repo = `${project.slug}-${name}`;
-          await docker.getImage(source).tag({ repo, tag });
+          await dockerOf(serverId).getImage(source).tag({ repo, tag });
           tags[name] = `${repo}:${tag}`;
           log.info(`Tagged ${source} → ${repo}:${tag}`);
         }
@@ -181,7 +189,7 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     const domainServices = [
       ...new Set(db.select({ s: domains.serviceName }).from(domains).where(eq(domains.projectId, project.id)).all().map((d) => d.s)),
     ].filter((s) => services[s]);
-    writeOverride(
+    await writeOverride(
       project,
       imageTags,
       domainServices.map((s) => ({ service: s, alias: proxyAlias(project.slug, s), networks: Object.keys(services[s]!.networks ?? {}) })),
@@ -192,7 +200,7 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     update(dep.id, { status: "deploying" });
     log.status("deploying");
     await step("up", () =>
-      compose(project, ["up", "-d", "--remove-orphans", "--no-build"], { onLine, signal }).finally(invalidateContainerCache),
+      compose(project, ["up", "-d", "--remove-orphans", "--no-build"], { onLine, signal }).finally(refreshContainers),
     );
 
     // 6. Health
@@ -212,7 +220,7 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     update(dep.id, { status, failedStep, finishedAt: new Date() });
     log.status(status, failedStep);
   } finally {
-    invalidateContainerCache();
+    refreshContainers();
   }
 }
 
@@ -227,6 +235,7 @@ async function waitHealthy(project: ProjectRow, services: Record<string, Compose
     .filter(([, s]) => (s.deploy?.replicas ?? 1) > 0)
     .map(([n]) => n);
   let lastReport = "";
+  const docker = dockerOf(project.serverId);
 
   while (true) {
     if (signal.aborted) throw new Error("Cancelled");
@@ -279,7 +288,7 @@ async function waitHealthy(project: ProjectRow, services: Record<string, Compose
     }
 
     if (failure) {
-      const tail = await containerLogTail(failure.id, 30).catch(() => []);
+      const tail = await containerLogTail(project.serverId, failure.id, 30).catch(() => []);
       if (tail.length) {
         log.info(`Last log lines of the failing container:`);
         for (const l of tail) log.line(l, "err");

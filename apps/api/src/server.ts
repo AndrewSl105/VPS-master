@@ -16,7 +16,8 @@ import { deployRoutes, deployWsRoutes } from "./modules/deploy/routes";
 import { deployQueue } from "./modules/deploy/queue";
 import { envRoutes } from "./modules/env/routes";
 import { githubRoutes } from "./modules/github/routes";
-import { hostSampler } from "./modules/host/sampler";
+import { hostSamplers } from "./modules/host/sampler";
+import { nodes } from "./nodes/registry";
 import { projectRoutes } from "./modules/projects/routes";
 import { webhookRoutes } from "./modules/webhooks/routes";
 import { dockerRoutes } from "./modules/docker/routes";
@@ -93,7 +94,8 @@ async function main() {
   await app.register(githubRoutes, { prefix: "/api" });
   await app.register(webhookRoutes, { prefix: "/api" });
   await app.register(deployRoutes, { prefix: "/api" });
-  await app.register(dockerRoutes, { prefix: "/api" });
+  await app.register(dockerRoutes, { prefix: "/api/servers/:serverId" });
+  await app.register(dockerRoutes, { prefix: "/api" }); // deprecated aliases for the local server
   await app.register(settingsRoutes, { prefix: "/api" });
   await app.register(metricsRoutes, { prefix: "/api" });
   await app.register(metricsWsRoutes);
@@ -109,8 +111,9 @@ async function main() {
 
   deployQueue.setLogger(app.log);
   deployQueue.recover();
-  hostSampler.start();
-  containerStats.start();
+  nodes.startHealthLoop(app.log);
+  hostSamplers.startAll();
+  containerStats.startAll();
   startMetricsStore();
   startCleanupScheduler(app.log);
   startCaddySync(app.log);

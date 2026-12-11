@@ -5,7 +5,8 @@ import { domainOptionsSchema, ENV_KEY_RE, looksSecret, S3_DOMAIN_PRESET, type Ap
 import { db } from "../../db/client";
 import { deployments, projects } from "../../db/schema";
 import { audit } from "../../lib/audit";
-import { COMPOSE_PROJECT_LABEL, containerLogTail, docker, invalidateContainerCache, listAllContainers, SYSTEM_LABEL } from "../../lib/docker";
+import { COMPOSE_PROJECT_LABEL, containerLogTail, dockerOf, invalidateContainerCache, listAllContainers, SYSTEM_LABEL } from "../../lib/docker";
+import { LOCAL_SERVER_ID } from "../../nodes/registry";
 import { planCleanup, runCleanup } from "../cleanup/service";
 import { readLogEvents, maskText } from "../deploy/log";
 import { deployQueue } from "../deploy/queue";
@@ -13,7 +14,7 @@ import { containerDto, domainServiceKeys, secretValuesFor } from "../docker/rout
 import { exposureWarnings } from "../docker/exposure";
 import { addDomain, checkHostname, composeServices, listDomains, removeDomain, syncProxy, updateDomain, type Actor } from "../domains/service";
 import { listVars, replaceVars, attachedGroupIds } from "../env/service";
-import { hostSampler } from "../host/sampler";
+import { hostSamplers } from "../host/sampler";
 import { openAlerts } from "../metrics/store";
 import { serverInfo } from "../overview/routes";
 import { currentLive, deploymentDto, getProject, latestDeployment, localImageRefs, projectDtos } from "../projects/service";
@@ -44,8 +45,11 @@ function findProject(ref: string) {
   return byName ?? getProject(ref);
 }
 
+/** Container tools act on the local node until they get a `server` argument (multi-server phase 4). */
+const TOOL_SERVER = LOCAL_SERVER_ID;
+
 async function findContainer(ref: string) {
-  const list = await listAllContainers(true);
+  const list = await listAllContainers(TOOL_SERVER, true);
   const c = list.find((x) => x.Id === ref || x.Id.startsWith(ref) || (x.Names ?? []).some((n) => n.replace(/^\//, "") === ref));
   if (!c) throw new Error(`Container "${ref}" not found`);
   return c;
@@ -123,10 +127,10 @@ export const TOOLS: Tool[] = [
     run: async ({ project }) => {
       const p = findProject(project);
       const [dto] = await projectDtos([p]);
-      const images = await localImageRefs().catch(() => null);
+      const images = await localImageRefs(p.serverId).catch(() => null);
       const live = currentLive(p.id)?.id ?? null;
       const recent = db.select().from(deployments).where(eq(deployments.projectId, p.id)).orderBy(desc(deployments.queuedAt)).limit(5).all();
-      const containers = (await listAllContainers(true)).filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === p.slug);
+      const containers = (await listAllContainers(p.serverId, true)).filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === p.slug);
       return {
         ...dto,
         deployKeyPublic: undefined,
@@ -152,7 +156,7 @@ export const TOOLS: Tool[] = [
     run: async ({ project, limit }) => {
       const p = findProject(project);
       const live = currentLive(p.id)?.id ?? null;
-      const images = await localImageRefs().catch(() => null);
+      const images = await localImageRefs(p.serverId).catch(() => null);
       return db
         .select()
         .from(deployments)
@@ -190,14 +194,13 @@ export const TOOLS: Tool[] = [
     input: z.object({ project: projectArg.optional() }),
     annotations: { readOnlyHint: true },
     run: async ({ project }) => {
-      let list = await listAllContainers(true);
-      if (project) {
-        const p = findProject(project);
-        list = list.filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === p.slug);
-      }
+      const p = project ? findProject(project) : null;
+      const serverId = p?.serverId ?? TOOL_SERVER;
+      let list = await listAllContainers(serverId, true);
+      if (p) list = list.filter((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === p.slug);
       const map = bySlug();
       return list.map((c) => {
-        const d = containerDto(c, map);
+        const d = containerDto(serverId, c, map);
         return {
           id: d.id.slice(0, 12),
           name: d.name,
@@ -226,9 +229,9 @@ export const TOOLS: Tool[] = [
     annotations: { readOnlyHint: true },
     run: async ({ container, tail }) => {
       const c = await findContainer(container);
-      const info = await docker.getContainer(c.Id).inspect();
+      const info = await dockerOf(TOOL_SERVER).getContainer(c.Id).inspect();
       const secrets = secretValuesFor(info);
-      const lines = await containerLogTail(c.Id, tail);
+      const lines = await containerLogTail(TOOL_SERVER, c.Id, tail);
       return { container: info.Name.replace(/^\//, ""), state: info.State.Status, logs: lines.map((l) => maskText(l, secrets)).join("\n") };
     },
   }),
@@ -240,10 +243,10 @@ export const TOOLS: Tool[] = [
     input: z.object({}),
     annotations: { readOnlyHint: true },
     run: async () => {
-      const k = hostSampler.kpi();
+      const k = hostSamplers.kpi(TOOL_SERVER);
       const gb = (b: number) => Math.round((b / 1024 ** 3) * 10) / 10;
       return {
-        server: serverInfo(),
+        server: await serverInfo(TOOL_SERVER),
         cpu: k && { pct: k.cpu.pct, load: k.cpu.load },
         memory: k && { usedGB: gb(k.mem.used), totalGB: gb(k.mem.total), pct: Math.round((k.mem.used / k.mem.total) * 100) },
         disk: k && { usedGB: gb(k.disk.used), totalGB: gb(k.disk.total), pct: Math.round((k.disk.used / k.disk.total) * 100) },
@@ -276,7 +279,7 @@ export const TOOLS: Tool[] = [
     input: z.object({}),
     annotations: { readOnlyHint: true },
     run: async () => {
-      const plan = await planCleanup();
+      const plan = await planCleanup(TOOL_SERVER);
       return { items: plan.items.map((i) => ({ kind: i.kind, item: i.label, reason: i.reason, mb: Math.round(i.bytes / 1048576) })), totalMB: Math.round(plan.totalBytes / 1048576) };
     },
   }),
@@ -387,6 +390,7 @@ export const TOOLS: Tool[] = [
     annotations: { destructiveHint: true },
     run: async ({ project, action }, ctx) => {
       const p = findProject(project);
+      const docker = dockerOf(p.serverId);
       const list = await docker.listContainers({ all: true, filters: { label: [`${COMPOSE_PROJECT_LABEL}=${p.slug}`] } });
       const results = await Promise.allSettled(
         list.map((c) => {
@@ -396,7 +400,7 @@ export const TOOLS: Tool[] = [
           return ctr.restart({ t: 10 });
         }),
       );
-      invalidateContainerCache();
+      invalidateContainerCache(p.serverId);
       const failed = results.filter((r) => r.status === "rejected").length;
       mcpAudit(ctx, `project.${action}`, "project", p.id, { containers: list.length, failed });
       return { containers: list.length, failed };
@@ -412,7 +416,7 @@ export const TOOLS: Tool[] = [
     run: async ({ container, action }, ctx) => {
       const c = await findContainer(container);
       if (c.Labels?.[SYSTEM_LABEL] === "system" && action !== "restart") throw new Error("The panel's own containers can only be restarted");
-      const ctr = docker.getContainer(c.Id);
+      const ctr = dockerOf(TOOL_SERVER).getContainer(c.Id);
       try {
         if (action === "start") await ctr.start();
         else if (action === "stop") await ctr.stop({ t: 10 });
@@ -420,7 +424,7 @@ export const TOOLS: Tool[] = [
       } catch (err) {
         if ((err as { statusCode?: number }).statusCode !== 304) throw err;
       }
-      invalidateContainerCache();
+      invalidateContainerCache(TOOL_SERVER);
       const name = (c.Names?.[0] ?? c.Id).replace(/^\//, "");
       mcpAudit(ctx, `container.${action}`, "container", c.Id.slice(0, 12), { name });
       return { container: name, action, ok: true };
@@ -533,7 +537,7 @@ export const TOOLS: Tool[] = [
     input: z.object({}),
     annotations: { destructiveHint: true },
     run: async (_args, ctx) => {
-      const r = await runCleanup("manual");
+      const r = await runCleanup(TOOL_SERVER, "manual");
       mcpAudit(ctx, "cleanup.run", undefined, undefined, { removed: r?.removed.length ?? 0, bytes: r?.bytesReclaimed ?? 0 });
       return { removed: r?.removed ?? [], freedMB: Math.round((r?.bytesReclaimed ?? 0) / 1048576), errors: r?.errors ?? [] };
     },

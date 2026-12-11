@@ -4,12 +4,10 @@ import type { FastifyBaseLogger } from "fastify";
 import { db } from "../../db/client";
 import { domains } from "../../db/schema";
 import { setAlert } from "../metrics/store";
-import { certStatus, syncCaddy } from "./caddy";
+import { caddyHostOf, certStatus, syncCaddy } from "./caddy";
 import { caddyCertErrors } from "./certs";
-import { checkDns } from "./dns";
+import { checkDns, serverIps } from "./dns";
 import { domainRows, refreshDomainDns } from "./service";
-
-const CADDY_HOST = process.env.CADDY_HOST ?? "caddy";
 const DAY = 86_400_000;
 const DOWN_AFTER = 3;
 const CERT_WARN_DAYS = 14;
@@ -23,12 +21,12 @@ export interface ProbeResult {
   certIssuer: string | null;
 }
 
-/** HTTPS GET through Caddy with the real SNI/Host, validating the certificate. <500 counts as up. */
-export function probeDomain(hostname: string, timeoutMs = 10_000): Promise<ProbeResult> {
+/** HTTPS GET through the node's Caddy with the real SNI/Host, validating the certificate. <500 counts as up. */
+export function probeDomain(serverId: string, hostname: string, timeoutMs = 10_000): Promise<ProbeResult> {
   const t0 = Date.now();
   return new Promise((resolve) => {
     const req = https.request(
-      { host: CADDY_HOST, port: 443, servername: hostname, path: "/", method: "GET", headers: { host: hostname, "user-agent": "panel-monitor" }, timeout: timeoutMs },
+      { host: caddyHostOf(serverId), port: 443, servername: hostname, path: "/", method: "GET", headers: { host: hostname, "user-agent": "panel-monitor" }, timeout: timeoutMs },
       (res) => {
         const cert = (res.socket as import("node:tls").TLSSocket).getPeerCertificate?.();
         res.resume();
@@ -49,27 +47,31 @@ export function probeDomain(hostname: string, timeoutMs = 10_000): Promise<Probe
   });
 }
 
-let errorsCache: { at: number; map: Map<string, { message: string; at: number }> } | null = null;
-async function certErrors() {
-  if (!errorsCache || Date.now() - errorsCache.at > 60_000) errorsCache = { at: Date.now(), map: await caddyCertErrors() };
-  return errorsCache.map;
+const errorsCache = new Map<string, { at: number; map: Map<string, { message: string; at: number }> }>();
+async function certErrors(serverId: string) {
+  let hit = errorsCache.get(serverId);
+  if (!hit || Date.now() - hit.at > 60_000) {
+    hit = { at: Date.now(), map: await caddyCertErrors(serverId) };
+    errorsCache.set(serverId, hit);
+  }
+  return hit.map;
 }
 
 /** Every minute: pending DNS → active; www checks; follow certificate issuance of routed domains. */
 export async function dnsTick(log?: FastifyBaseLogger) {
-  let sync = false;
+  const sync = new Set<string>();
   for (const r of domainRows()) {
     const routed = r.status === "active" || r.status === "error";
     if (r.status === "pending_dns" || (routed && r.redirectWww && !r.wwwDnsOk)) {
       const { changed } = await refreshDomainDns(r).catch(() => ({ changed: false }));
-      sync ||= changed;
+      if (changed) sync.add(r.serverId);
     }
   }
-  if (sync) await syncCaddy(log, true);
+  for (const serverId of sync) await syncCaddy(serverId, log, true);
 
   for (const r of domainRows()) {
     if ((r.status !== "active" && r.status !== "error") || r.certStatus === "issued") continue;
-    const c = await certStatus(r.hostname);
+    const c = await certStatus(r.serverId, r.hostname);
     if (c.status === "issued") {
       db.update(domains)
         .set({ certStatus: "issued", certIssuer: c.issuer, certExpiresAt: c.expiresAt ? new Date(c.expiresAt) : null, certError: null, status: "active", statusMessage: null })
@@ -78,7 +80,7 @@ export async function dnsTick(log?: FastifyBaseLogger) {
       log?.info({ hostname: r.hostname }, "certificate issued");
       continue;
     }
-    const e = (await certErrors()).get(r.hostname);
+    const e = (await certErrors(r.serverId)).get(r.hostname);
     if (e) db.update(domains).set({ certStatus: "error", certError: e.message, status: "error", statusMessage: e.message }).where(eq(domains.id, r.id)).run();
   }
 }
@@ -87,7 +89,7 @@ export async function dnsTick(log?: FastifyBaseLogger) {
 export async function healthTick() {
   for (const r of domainRows()) {
     if (r.status !== "active" && r.status !== "error") continue;
-    const [probe, dns] = await Promise.all([probeDomain(r.hostname), checkDns(r.hostname)]);
+    const [probe, dns] = await Promise.all([probeDomain(r.serverId, r.hostname), serverIps(r.serverId).then((ips) => checkDns(r.hostname, ips))]);
     const failStreak = probe.ok ? 0 : r.failStreak + 1;
     const certValid = probe.status !== null && !!probe.certExpiresAt;
     db.update(domains)

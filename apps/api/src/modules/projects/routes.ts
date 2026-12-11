@@ -16,10 +16,11 @@ import { db } from "../../db/client";
 import { deployments, projects } from "../../db/schema";
 import { audit } from "../../lib/audit";
 import { decrypt, encrypt } from "../../lib/crypto";
-import { COMPOSE_PROJECT_LABEL, docker, invalidateContainerCache } from "../../lib/docker";
+import { COMPOSE_PROJECT_LABEL, dockerOf, invalidateContainerCache } from "../../lib/docker";
 import { HttpError } from "../../lib/errors";
 import { ulid } from "../../lib/ids";
-import { projectPaths } from "../../lib/paths";
+import { panelProjectPaths, projectPaths } from "../../lib/paths";
+import { nodes } from "../../nodes/registry";
 import { compose, composeLocation, composeServiceNames } from "../deploy/compose";
 import { deployQueue } from "../deploy/queue";
 import { checkout, ensureRepo, fetchRef, fileExistsAt, generateDeployKey, gitAuth, lsRemote, randomSecret, revParse } from "../git/git";
@@ -90,7 +91,8 @@ export async function projectRoutes(app: FastifyInstance) {
     try {
       const sha = await lsRemote(p.repoUrl, p.branch, auth.env);
       if (!sha) return { ok: false, message: `Branch "${p.branch}" not found in the repository` };
-      const { repo } = projectPaths(p.slug);
+      // Local node: the git working copy is the project directory (remote nodes: phase 3).
+      const { repo } = projectPaths(nodes.get(p.serverId), p.slug);
       await ensureRepo(repo, p.repoUrl);
       await fetchRef(repo, p.branch, { env: auth.env, timeoutMs: 5 * 60_000 });
       const head = await revParse(repo, "FETCH_HEAD");
@@ -127,6 +129,7 @@ export async function projectRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>("/projects/:id/actions", async (req) => {
     const p = getProject(req.params.id);
     const { action } = projectActionSchema.parse(req.body);
+    const docker = dockerOf(p.serverId);
     const list = await docker.listContainers({ all: true, filters: { label: [`${COMPOSE_PROJECT_LABEL}=${p.slug}`] } });
     const results = await Promise.allSettled(
       list.map((c) => {
@@ -136,7 +139,7 @@ export async function projectRoutes(app: FastifyInstance) {
         return ctr.restart({ t: 10 });
       }),
     );
-    invalidateContainerCache();
+    invalidateContainerCache(p.serverId);
     const failed = results.filter((r) => r.status === "rejected").length;
     audit(req, { action: `project.${action}`, targetType: "project", targetId: p.id, meta: { containers: list.length, failed } });
     if (failed) throw new HttpError(500, "action_failed", `${failed} of ${list.length} containers failed to ${action}`);
@@ -170,11 +173,13 @@ export async function projectRoutes(app: FastifyInstance) {
       .all();
     for (const d of active) deployQueue.cancel(d.id);
 
+    const node = nodes.get(p.serverId);
+    const docker = dockerOf(p.serverId);
     const loc = composeLocation(p);
     const downArgs = ["down", "--remove-orphans", "--timeout", "10"];
     if (body.removeVolumes) downArgs.push("--volumes");
     let downOk = false;
-    if (fs.existsSync(loc.composeFile)) {
+    if (await node.fs.exists(loc.composeFile)) {
       downOk = await compose(p, downArgs, { timeoutMs: 5 * 60_000 })
         .then(() => true)
         .catch((err) => {
@@ -199,10 +204,11 @@ export async function projectRoutes(app: FastifyInstance) {
           .map((i) => docker.getImage(i.Id).remove({ force: true })),
       );
     }
-    fs.rmSync(projectPaths(p.slug).base, { recursive: true, force: true });
+    await node.fs.rm(projectPaths(node, p.slug).base, { recursive: true }); // files on the node
+    fs.rmSync(panelProjectPaths(p.slug).base, { recursive: true, force: true }); // deploy logs on the panel
     db.delete(projects).where(eq(projects.id, p.id)).run();
-    invalidateContainerCache();
-    await syncCaddy(req.log, true); // drop its domains from the proxy
+    invalidateContainerCache(p.serverId);
+    await syncCaddy(p.serverId, req.log, true); // drop its domains from the proxy
     audit(req, {
       action: "project.delete",
       targetType: "project",

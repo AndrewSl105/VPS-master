@@ -3,7 +3,7 @@ import type Docker from "dockerode";
 import { repoWebUrl, type DeploymentDto, type ProjectDto, type ProjectHealth, type ServiceState } from "@panel/shared";
 import { db } from "../../db/client";
 import { deployments, projects } from "../../db/schema";
-import { COMPOSE_SERVICE_LABEL, containersOfProject, docker, listAllContainers } from "../../lib/docker";
+import { COMPOSE_SERVICE_LABEL, containersOfProject, dockerOf, listAllContainers } from "../../lib/docker";
 import { HttpError } from "../../lib/errors";
 import { containerStats } from "../docker/stats";
 
@@ -38,9 +38,9 @@ export function latestDeployment(projectId: string): DeploymentRow | undefined {
     .get();
 }
 
-/** Image refs (repo:tag) present locally; used to decide whether a rollback is possible. */
-export async function localImageRefs(): Promise<Set<string>> {
-  const images = await docker.listImages();
+/** Image refs (repo:tag) present on a server; used to decide whether a rollback is possible. */
+export async function localImageRefs(serverId: string): Promise<Set<string>> {
+  const images = await dockerOf(serverId).listImages();
   return new Set(images.flatMap((i) => i.RepoTags ?? []));
 }
 
@@ -103,8 +103,24 @@ export function computeHealth(latest: DeploymentRow | undefined, containers: Doc
 }
 
 export async function projectDtos(rows: ProjectRow[]): Promise<ProjectDto[]> {
-  const [all, images] = await Promise.all([listAllContainers(), localImageRefs().catch(() => null)]);
+  // Containers and images of every server that hosts one of these projects (one Docker call each).
+  const serverIds = [...new Set(rows.map((p) => p.serverId))];
+  const perServer = new Map(
+    await Promise.all(
+      serverIds.map(
+        async (id) =>
+          [
+            id,
+            await Promise.all([
+              listAllContainers(id),
+              localImageRefs(id).catch(() => null),
+            ]),
+          ] as const,
+      ),
+    ),
+  );
   return rows.map((p) => {
+    const [all, images] = perServer.get(p.serverId)!;
     const latest = latestDeployment(p.id);
     const live = currentLive(p.id);
     const containers = containersOfProject(all, p.slug);
@@ -120,8 +136,8 @@ export async function projectDtos(rows: ProjectRow[]): Promise<ProjectDto[]> {
       branch: p.branch,
       shortSha: shown?.commitSha?.slice(0, 7) ?? null,
       lastDeployAt: (latest?.finishedAt ?? latest?.queuedAt)?.toISOString() ?? null,
-      cpuPct: containerStats.projectCpu(p.slug).pct,
-      cpuSpark: containerStats.projectCpu(p.slug).spark,
+      cpuPct: containerStats.for(p.serverId).projectCpu(p.slug).pct,
+      cpuSpark: containerStats.for(p.serverId).projectCpu(p.slug).spark,
       repoUrl: p.repoUrl,
       repoWebUrl: repoWebUrl(p.repoUrl),
       composePath: p.composePath,

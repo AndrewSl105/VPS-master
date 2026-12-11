@@ -3,6 +3,7 @@ import path from "node:path";
 import { Resolver } from "node:dns/promises";
 import type { DnsCheckResult } from "@panel/shared";
 import { config } from "../../config";
+import { LOCAL_SERVER_ID, nodes } from "../../nodes/registry";
 import { getPublicIp } from "../overview/routes";
 
 export interface DnsResolverLike {
@@ -56,18 +57,19 @@ export function formatIpv6(hex: string): string {
   return `${head}::${tail}`;
 }
 
-/** First global, non-ULA IPv6 of the host (PID 1's network namespace). */
-export function hostPublicIpv6(procRoot = config.HOST_PROC): string | null {
-  if (process.env.PUBLIC_IPV6 !== undefined) return process.env.PUBLIC_IPV6 || null;
-  let text = "";
-  for (const p of [path.join(procRoot, "1/net/if_inet6"), "/proc/net/if_inet6"]) {
+function readFirst(paths: string[]): string {
+  for (const p of paths) {
     try {
-      text = fs.readFileSync(p, "utf8");
-      break;
+      return fs.readFileSync(p, "utf8");
     } catch {
       /* next */
     }
   }
+  return "";
+}
+
+/** First global, non-ULA IPv6 in /proc/net/if_inet6 text. */
+export function parsePublicIpv6(text: string): string | null {
   for (const line of text.split("\n")) {
     const [addr, , , scope, , iface] = line.trim().split(/\s+/);
     if (!addr || addr.length !== 32 || scope !== "00") continue; // 00 = global scope
@@ -77,19 +79,16 @@ export function hostPublicIpv6(procRoot = config.HOST_PROC): string | null {
   return null;
 }
 
+/** First global, non-ULA IPv6 of the host (PID 1's network namespace). */
+export function hostPublicIpv6(procRoot = config.HOST_PROC): string | null {
+  if (process.env.PUBLIC_IPV6 !== undefined) return process.env.PUBLIC_IPV6 || null;
+  return parsePublicIpv6(readFirst([path.join(procRoot, "1/net/if_inet6"), "/proc/net/if_inet6"]));
+}
+
 const PRIVATE_V4 = /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
 
-/** First public IPv4 assigned to the host (PID 1's namespace), from /proc/net/fib_trie LOCAL /32 entries. */
-export function hostPublicIpv4(procRoot = config.HOST_PROC): string | null {
-  let text = "";
-  for (const p of [path.join(procRoot, "1/net/fib_trie"), "/proc/net/fib_trie"]) {
-    try {
-      text = fs.readFileSync(p, "utf8");
-      break;
-    } catch {
-      /* next */
-    }
-  }
+/** First public IPv4 from /proc/net/fib_trie text (LOCAL /32 entries). */
+export function parsePublicIpv4(text: string): string | null {
   const lines = text.split("\n");
   for (let i = 1; i < lines.length; i++) {
     if (!lines[i]!.includes("/32 host LOCAL")) continue;
@@ -99,10 +98,40 @@ export function hostPublicIpv4(procRoot = config.HOST_PROC): string | null {
   return null;
 }
 
-export async function serverIps(): Promise<{ ipv4: string | null; ipv6: string | null }> {
-  // The panel domain's A record is the best signal (NAT/floating IPs); the host's own interfaces are the fallback.
-  const ipv4 = process.env.PUBLIC_IPV4 || (await getPublicIp()) || hostPublicIpv4();
-  return { ipv4, ipv6: hostPublicIpv6() };
+/** First public IPv4 assigned to the host (PID 1's namespace), from /proc/net/fib_trie LOCAL /32 entries. */
+export function hostPublicIpv4(procRoot = config.HOST_PROC): string | null {
+  return parsePublicIpv4(readFirst([path.join(procRoot, "1/net/fib_trie"), "/proc/net/fib_trie"]));
+}
+
+/** Public addresses from a node's own interfaces (host network namespace), read through its transport. */
+export async function detectHostIps(serverId: string): Promise<{ ipv4: string | null; ipv6: string | null }> {
+  const node = nodes.get(serverId);
+  const first = async (paths: string[]) => {
+    for (const p of paths) {
+      const text = await node.readHostFile(p).catch(() => null);
+      if (text) return text;
+    }
+    return "";
+  };
+  return {
+    ipv4: parsePublicIpv4(await first(["/proc/1/net/fib_trie", "/proc/net/fib_trie"])),
+    ipv6: parsePublicIpv6(await first(["/proc/1/net/if_inet6", "/proc/net/if_inet6"])),
+  };
+}
+
+/**
+ * Public addresses of a server, i.e. what its domains' DNS records must point to.
+ * Local: PUBLIC_IPV4 env → the panel domain's A record (NAT/floating IPs) → the host's interfaces.
+ * Other nodes: the addresses stored on the server (detected at onboarding, editable).
+ */
+export async function serverIps(serverId: string = LOCAL_SERVER_ID): Promise<{ ipv4: string | null; ipv6: string | null }> {
+  if (serverId === LOCAL_SERVER_ID) {
+    const ipv4 = process.env.PUBLIC_IPV4 || (await getPublicIp()) || (await detectHostIps(serverId)).ipv4;
+    const ipv6 = process.env.PUBLIC_IPV6 !== undefined ? process.env.PUBLIC_IPV6 || null : (await detectHostIps(serverId)).ipv6;
+    return { ipv4, ipv6 };
+  }
+  const s = nodes.server(serverId);
+  return { ipv4: s.publicIpv4, ipv6: s.publicIpv6 };
 }
 
 // ───────────── Check ─────────────
