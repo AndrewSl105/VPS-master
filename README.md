@@ -1,9 +1,35 @@
-# panel
+<div align="center">
 
-Self-hosted deploy panel — a lightweight Coolify + Portainer replacement:
-GitHub → `docker compose` deploys with live logs and one-click rollback, a simple env editor,
-server and container metrics, Docker management, scheduled cleanup, and domains with automatic HTTPS.
-Runs on one VPS, and deploys to as many more servers as you add (by IP and root password).
+# 🚢 panel
+
+**Self-hosted deploy panel: GitHub → `docker compose` on your own servers, with domains, HTTPS and backups.**
+
+[![Version](https://img.shields.io/badge/version-0.12.0-111?style=flat-square)](CHANGELOG.md)
+[![Fastify](https://img.shields.io/badge/Fastify-5-000?style=flat-square&logo=fastify&logoColor=white)](https://fastify.dev)
+[![React](https://img.shields.io/badge/React-19-20232a?style=flat-square&logo=react&logoColor=61DAFB)](https://react.dev)
+[![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![SQLite](https://img.shields.io/badge/SQLite-Drizzle-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://orm.drizzle.team)
+[![Go agent](https://img.shields.io/badge/agent-Go-00ADD8?style=flat-square&logo=go&logoColor=white)](agent)
+[![Docker](https://img.shields.io/badge/Docker-compose-2496ED?style=flat-square&logo=docker&logoColor=white)](https://docs.docker.com/compose/)
+[![Caddy](https://img.shields.io/badge/Caddy-auto%20HTTPS-1F88C0?style=flat-square&logo=caddy&logoColor=white)](https://caddyserver.com)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
+
+`Ubuntu 24.04` · `one VPS or many` · `SSH or agent` · `MCP for AI assistants`
+
+[Install](#install) · [How deploys work](#how-deploys-work) · [Servers](#servers) · [Backups](#backups) · [Terminal](#terminal) · [MCP](#mcp-ai-assistants) · [Domains](#domains) · [Develop](#develop)
+
+[![Install](https://img.shields.io/badge/install-one%20command-E5383B?style=for-the-badge&logo=gnubash&logoColor=white)](#install)
+[![Architecture](https://img.shields.io/badge/docs-architecture-111?style=for-the-badge&logo=readthedocs&logoColor=white)](docs/ARCHITECTURE.md)
+[![Multi-server](https://img.shields.io/badge/docs-multi--server-2B2D42?style=for-the-badge&logo=serverless&logoColor=white)](docs/MULTI_SERVER.md)
+
+</div>
+
+---
+
+A lightweight Coolify + Portainer replacement: GitHub → `docker compose` deploys with live logs and one-click
+rollback, a simple env editor, server and container metrics, Docker management, scheduled cleanup, domains with
+automatic HTTPS, and encrypted backups. Runs on one VPS, and deploys to as many more servers as you add (by IP and
+root password, or with a small Go agent).
 
 ## Install
 
