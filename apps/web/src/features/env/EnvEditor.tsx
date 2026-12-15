@@ -188,7 +188,9 @@ function EnvDraftEditor({ scope, data, projectSlug }: { scope: EnvScopeRef; data
                     reveal={async () => {
                       const v = await revealEnv(scope, r.orig!.key);
                       update(r.uid, { revealed: v });
+                      return v;
                     }}
+                    onCopied={(ok) => toast(ok ? `Copied ${r.key}` : "Could not copy", ok ? undefined : "error")}
                   />
                 ))}
                 {attached.flatMap((g) =>
@@ -321,6 +323,7 @@ function VarRow({
   onRemove,
   onPasteKey,
   reveal,
+  onCopied,
 }: {
   row: Row;
   issue?: string;
@@ -328,12 +331,16 @@ function VarRow({
   onChange: (p: Partial<Row>) => void;
   onRemove: () => void;
   onPasteKey: (e: ClipboardEvent<HTMLInputElement>) => void;
-  reveal: () => Promise<void>;
+  reveal: () => Promise<string>;
+  onCopied: (ok: boolean) => void;
 }) {
   const st = rowStatus(r);
   const [showValue, setShowValue] = useState(false);
   const known = r.value ?? r.revealed ?? null;
   const masked = r.isSecret && !showValue;
+  /** The current value, loading a hidden one from the server when needed. */
+  const current = async () => known ?? (r.orig ? await reveal() : "");
+  const odd = known !== null ? edgeIssue(known) : null;
 
   return (
     <tr className={cn(STATUS_CLS[st], r.deleted && "text-muted")}>
@@ -353,20 +360,42 @@ function VarRow({
       <td className="h-11 border-t border-line-soft px-1 align-top">
         <EditableCell
           value={masked ? "" : (known ?? "")}
-          display={masked ? SECRET_PLACEHOLDER : known === null ? SECRET_PLACEHOLDER : undefined}
+          display={masked || known === null ? SECRET_PLACEHOLDER : undefined}
+          visibleEdges
           mono
           disabled={r.deleted}
           strike={r.deleted}
-          placeholder={r.value === null ? "Enter a new value (current is hidden)" : "value"}
-          editValue={r.value === null ? "" : (r.value ?? "")}
-          onCommit={(v) => {
-            if (r.value === null && v === "") return; // left empty: keep hidden value
-            onChange({ value: v });
-          }}
+          placeholder="value"
+          title={known !== null && !masked ? `${known.length} characters` : undefined}
+          beforeEdit={current}
+          onCommit={(v) => onChange({ value: v })}
         />
+        {odd && !r.deleted && (
+          <div className="flex items-center gap-1 px-2 pb-1 text-xs text-building-fg" title={`${known!.length} characters`}>
+            <Icon name="alert" size={12} /> {odd}
+          </div>
+        )}
       </td>
       <td className="h-11 border-t border-line-soft px-2 text-right align-middle">
         <div className="inline-flex items-center gap-1">
+          {!r.deleted && (r.orig || known) && (
+            <button
+              type="button"
+              aria-label={`Copy ${r.key}`}
+              title="Copy value"
+              className="inline-flex size-8 cursor-pointer items-center justify-center hover:bg-hover"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(await current());
+                  onCopied(true);
+                } catch {
+                  onCopied(false);
+                }
+              }}
+            >
+              <Icon name="copy" />
+            </button>
+          )}
           {r.isSecret && !r.deleted && (
             <button
               type="button"
@@ -414,10 +443,18 @@ function EditableCell({
   strike,
   error,
   onPaste,
+  beforeEdit,
+  title,
+  visibleEdges,
 }: {
   value: string;
   display?: string;
   editValue?: string;
+  /** Runs before editing starts; its result is the text to edit (e.g. a hidden value loaded on demand). */
+  beforeEdit?: () => Promise<string>;
+  title?: string;
+  /** Show spaces, tabs and line breaks at the start and end of the value. */
+  visibleEdges?: boolean;
   onCommit: (v: string) => void;
   placeholder?: string;
   mono?: boolean;
@@ -429,12 +466,26 @@ function EditableCell({
 }) {
   const [editing, setEditing] = useState(!!autoFocus);
   const [draft, setDraft] = useState(editValue ?? value);
+  const initial = useRef(editValue ?? value);
   const cancelled = useRef(false);
+  const [loading, setLoading] = useState(false);
 
-  const start = () => {
-    if (disabled) return;
+  const start = async () => {
+    if (disabled || loading) return;
     cancelled.current = false;
-    setDraft(editValue ?? value);
+    let text = editValue ?? value;
+    if (beforeEdit) {
+      setLoading(true);
+      try {
+        text = await beforeEdit();
+      } catch {
+        return; // could not load the value: stay read-only
+      } finally {
+        setLoading(false);
+      }
+    }
+    initial.current = text;
+    setDraft(text);
     setEditing(true);
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -459,7 +510,7 @@ function EditableCell({
           onPaste={onPaste}
           onBlur={() => {
             setEditing(false);
-            if (!cancelled.current && draft !== (editValue ?? value)) onCommit(draft);
+            if (!cancelled.current && draft !== initial.current) onCommit(draft);
           }}
           aria-invalid={!!error}
           spellCheck={false}
@@ -476,8 +527,9 @@ function EditableCell({
     <div className="py-1.5">
       <button
         type="button"
-        onClick={start}
+        onClick={() => void start()}
         disabled={disabled}
+        title={title}
         className={cn(
           "flex h-8 w-full cursor-text items-center rounded-xs px-2 text-left text-[13px] hover:bg-hover disabled:cursor-default disabled:hover:bg-transparent",
           mono && "font-mono",
@@ -485,10 +537,36 @@ function EditableCell({
           error && "outline outline-[1.5px] outline-danger",
         )}
       >
-        <span className={cn("truncate", !(display ?? value) && "text-muted")}>{display ?? value ?? ""}{!(display ?? value) && (placeholder ?? "")}</span>
+        <span className={cn("truncate whitespace-pre", !(display ?? value) && "text-muted", loading && "opacity-50")}>
+          {display ?? (visibleEdges ? <VisibleEdges text={value} /> : value)}
+          {!(display ?? value) && (placeholder ?? "")}
+        </span>
       </button>
       {error && <div className="mt-1 px-2 text-xs text-danger">{error}</div>}
     </div>
+  );
+}
+
+/** What looks wrong at the edges of a value: usually a paste that brought spaces or quotes along. */
+export function edgeIssue(v: string): string | null {
+  if (/^\s|\s$/.test(v)) return "Starts or ends with a space or line break";
+  if (/^(["'`]).*\1$/s.test(v)) return "Wrapped in quotes: they are part of the value";
+  return null;
+}
+
+/** Renders leading/trailing whitespace as visible marks (· space, → tab, ↵ line break). */
+function VisibleEdges({ text }: { text: string }) {
+  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(text)!;
+  const mark = (ws: string) =>
+    ws ? (
+      <span className="rounded-xs bg-building-bg text-building-fg">{ws.replace(/ /g, "·").replace(/\t/g, "→").replace(/\r?\n/g, "↵")}</span>
+    ) : null;
+  return (
+    <>
+      {mark(m[1]!)}
+      {m[2]!.replace(/\r?\n/g, "↵")}
+      {mark(m[3]!)}
+    </>
   );
 }
 

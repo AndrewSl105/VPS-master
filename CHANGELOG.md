@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — Environment editor: edit and copy hidden values
+
+- **Clicking a hidden value no longer empties it.** The editor loads the current value first and opens the field with it, so it can be checked and corrected in place; leaving it unchanged changes nothing.
+- **Copy button on every variable**, secret or not: copies the real value (loaded on demand when hidden).
+- **Spaces, line breaks and quotes at the edges are visible**: shown as `·`, `→`, `↵` on an amber background, with a warning under the value; hovering a value shows its length. A pasted key with a stray space or quotes is spotted at once.
+
 ## Unreleased — Logs of replaced containers
 
 - **Logs survive a deploy.** Compose removes the containers it recreates, and Docker deletes their logs with them, so errors from before a deploy were gone (the Logs tab and `get_container_logs` only reach the current container). Right before `up` the deploy now reads the last 1000 lines (at most 1 MB) of every container of the project, and after `up` keeps those whose container was replaced or removed: `<data>/projects/<slug>/previous-logs/`, mode 0600, the newest 3 per service, deleted with the project. Secrets are masked when saved, with the old container's values. Reading them is best effort: a container that can't be read within 10 s is skipped and never fails the deploy.
