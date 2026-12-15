@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — Logs of replaced containers
+
+- **Logs survive a deploy.** Compose removes the containers it recreates, and Docker deletes their logs with them, so errors from before a deploy were gone (the Logs tab and `get_container_logs` only reach the current container). Right before `up` the deploy now reads the last 1000 lines (at most 1 MB) of every container of the project, and after `up` keeps those whose container was replaced or removed: `<data>/projects/<slug>/previous-logs/`, mode 0600, the newest 3 per service, deleted with the project. Secrets are masked when saved, with the old container's values. Reading them is best effort: a container that can't be read within 10 s is skipped and never fails the deploy.
+- **Logs tab → Previous containers**: pick a saved log (service, when it was replaced, how it ended), read it with errors highlighted, or download it. Follows the selected service.
+- **MCP `get_previous_container_logs`** (read): without `service`, the saved snapshots; with `service` (or `id`), the newest log of that service. API: `GET /projects/:id/previous-logs` and `/projects/:id/previous-logs/:file`.
+
 ## Unreleased — Saved setup logs, safer updates
 
 - **Setup log on the server's Settings tab.** Every setup run (first setup, retries, rebuilds, transport switches) is saved to `<data>/servers/<id>/setup.log` with its output and outcome, so it can be read after setup finishes and after a panel restart. Runs are listed newest first; passwords are masked as in the live log. The file is capped at 2 MB and deleted with the server.

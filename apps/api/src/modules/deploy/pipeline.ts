@@ -15,6 +15,7 @@ import { buildSlots } from "./build-slots";
 import { syncTree } from "./sync";
 import { compose, composeConfig, composeLocation, writeOverride, type ComposeService } from "./compose";
 import { DeployLog } from "./log";
+import { captureProjectLogs, saveReplaced, type PreviousLogSnapshot } from "./previous-logs";
 import { imageFingerprint, reusableRef } from "./reuse";
 
 type ProjectRow = typeof projects.$inferSelect;
@@ -253,9 +254,15 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     // 5. Up
     update(dep.id, { status: "deploying" });
     log.status("deploying");
-    await step("up", () =>
-      compose(project, ["up", "-d", "--remove-orphans", "--no-build"], { onLine, signal }).finally(refreshContainers),
-    );
+    // Compose removes the containers it recreates, and Docker their logs with them: keep their tails.
+    const captured = await captureProjectLogs(serverId, project.slug, signal).catch(() => new Map<string, PreviousLogSnapshot>());
+    try {
+      await step("up", () =>
+        compose(project, ["up", "-d", "--remove-orphans", "--no-build"], { onLine, signal }).finally(refreshContainers),
+      );
+    } finally {
+      await keepReplacedLogs(project, captured, dep.id, log);
+    }
 
     // 6. Health
     await step("healthcheck", () => waitHealthy(project, services, log, signal));
@@ -279,6 +286,21 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
     log.status(status, failedStep);
   } finally {
     refreshContainers();
+  }
+}
+
+/** Saves the captured logs of the containers `up` replaced. Never fails the deploy. */
+async function keepReplacedLogs(project: ProjectRow, captured: Map<string, PreviousLogSnapshot>, deploymentId: string, log: DeployLog) {
+  if (!captured.size) return;
+  try {
+    const now = await dockerOf(project.serverId).listContainers({
+      all: true,
+      filters: { label: [`${COMPOSE_PROJECT_LABEL}=${project.slug}`] },
+    });
+    const saved = saveReplaced(project.slug, captured, new Set(now.map((c) => c.Id)), deploymentId);
+    if (saved) log.info(`Saved the logs of ${saved} replaced container${saved === 1 ? "" : "s"} (Logs → Previous containers)`);
+  } catch (err) {
+    log.info(`Could not save the logs of replaced containers: ${(err as Error).message}`);
   }
 }
 

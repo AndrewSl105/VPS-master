@@ -14,6 +14,7 @@ import { syncCaddy } from "../domains/caddy";
 import { serverWithIp } from "../domains/dns";
 import { planCleanup, runCleanup } from "../cleanup/service";
 import { readLogEvents, maskText } from "../deploy/log";
+import { listPreviousLogs, readPreviousLog } from "../deploy/previous-logs";
 import { deployQueue } from "../deploy/queue";
 import { containerDto, domainServiceKeys, secretValuesFor } from "../docker/routes";
 import { exposureWarnings } from "../docker/exposure";
@@ -326,7 +327,7 @@ export const TOOLS: Tool[] = [
   tool({
     name: "get_container_logs",
     title: "Get container logs",
-    description: "Recent stdout/stderr of a container. Values of known secrets are masked.",
+    description: "Recent stdout/stderr of a container. Values of known secrets are masked. For containers a deploy already replaced, use get_previous_container_logs.",
     scope: "read",
     input: z.object({ container: containerArg, tail: z.number().int().min(1).max(2000).default(200), server: serverArg }),
     annotations: { readOnlyHint: true },
@@ -337,6 +338,37 @@ export const TOOLS: Tool[] = [
       const secrets = secretValuesFor(info);
       const lines = await containerLogTail(serverId, c.Id, tail);
       return { container: info.Name.replace(/^\//, ""), state: info.State.Status, logs: lines.map((l) => maskText(l, secrets)).join("\n") };
+    },
+  }),
+  tool({
+    name: "get_previous_container_logs",
+    title: "Get logs of replaced containers",
+    description:
+      "Last log lines of containers a deploy replaced (Docker deletes a container's log with it, so get_container_logs only shows the current one). " +
+      "Without service: the saved snapshots, newest first (up to 3 per service). With service: the newest snapshot of that service, or the one given by id. Secrets were masked when saved.",
+    scope: "read",
+    input: z.object({
+      project: projectArg,
+      service: z.string().min(1).optional().describe("Compose service name"),
+      id: z.string().min(1).optional().describe("Snapshot id from the list"),
+      tail: z.number().int().min(1).max(1000).default(200),
+    }),
+    annotations: { readOnlyHint: true },
+    run: async ({ project, service, id, tail }) => {
+      const p = findProject(project);
+      const all = listPreviousLogs(p.slug);
+      if (!service && !id) return { project: p.name, snapshots: all };
+      const meta = id ? all.find((m) => m.id === id) : all.find((m) => m.service === service);
+      if (!meta) throw new Error(id ? `No saved log "${id}"` : `No saved logs for service "${service}" (it was not replaced by a deploy since this feature exists)`);
+      const log = readPreviousLog(p.slug, meta.id)!;
+      const { lines, ...rest } = log;
+      return {
+        ...rest,
+        logs: lines
+          .slice(-tail)
+          .map((l) => `${l.t ?? ""} ${l.stream === "err" ? "[err] " : ""}${l.text}`.trim())
+          .join("\n"),
+      };
     },
   }),
   tool({
