@@ -9,6 +9,7 @@ import { audit } from "../../lib/audit";
 import { HttpError } from "../../lib/errors";
 import { ulid } from "../../lib/ids";
 import { agentHub, agentPublicKey } from "../../nodes/agent/hub";
+import { sameMachineAs, sameMachineMessage } from "../servers/same-machine";
 import { NODE_DATA_DIR } from "../servers/stack";
 import { nodeInstallScript } from "./install-script";
 import { agentConnectUrl, bindJoinToken, consumeJoinToken, createJoinToken, installCommand, joinTokenState, panelPublicUrl } from "./tokens";
@@ -75,6 +76,9 @@ export async function agentPublicRoutes(app: FastifyInstance) {
       // Existing server (switching SSH → agent, or onboarding with the agent): only the key changes here.
       db.update(servers).set(facts).where(eq(servers.id, serverId)).run();
     } else {
+      // A new record for a machine that is already in the panel would share its Caddy and node stack.
+      const twin = ip ? sameMachineAs({ publicIpv4: ip }) : [];
+      if (twin.length) throw new HttpError(409, "same_machine", sameMachineMessage(twin));
       serverId = ulid();
       db.insert(servers)
         .values({ id: serverId, name: uniqueName(body.hostname), transport: "agent", status: "online", dataDir: NODE_DATA_DIR, publicIpv4: ip, ...facts })
