@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased — Busy services no longer fail a deploy
+
+- **A container that turns unhealthy for a moment no longer fails the deploy.** The health step failed as soon as Docker reported any service "unhealthy", even one the deploy did not touch that was only busy (for example a browser-based scraper rendering a heavy page on one CPU, whose health probe times out until the job ends). An unhealthy container now counts as pending and fails the deploy only if it has not recovered after 120 s (`UNHEALTHY_GRACE_MS`), within the project's health timeout. The deploy log shows how long it will still wait.
 ## Unreleased — One machine, one server record
 
 A VPS added twice (once over SSH, once with the agent) shares one node stack: one Caddy, one `/var/lib/panel-node`. Each record pushed its own Caddy config over the other's, so deleting a project or a server on one record dropped every domain of the other, and "Stop and delete" on one removed the Caddy and the project checkouts (with their untracked `.env` files) the other was running on.
