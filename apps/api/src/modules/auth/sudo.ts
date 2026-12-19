@@ -1,3 +1,5 @@
+import { HttpError } from "../../lib/errors";
+
 /**
  * "Sudo mode": a short window after re-entering the password (and 2FA code) in which the most
  * dangerous actions (host shell, enabling it) are allowed. Kept in memory: a panel restart ends it.
@@ -22,3 +24,8 @@ export function sudoUntil(sessionId: string): number | null {
 }
 
 export const hasSudo = (sessionId: string) => sudoUntil(sessionId) !== null;
+
+/** Throws `sudo_required` (the web app then asks for the password or a passkey and retries). */
+export function requireSudo(req: { auth: { session: { id: string } } | null }, why: string) {
+  if (!req.auth || !hasSudo(req.auth.session.id)) throw new HttpError(403, "sudo_required", why);
+}

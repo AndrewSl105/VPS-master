@@ -19,6 +19,7 @@
     "@fastify/websocket": "^11.2.0",
     "@node-rs/argon2": "^2.0.2",
     "@panel/shared": "workspace:*",
+    "@simplewebauthn/server": "^13.3.3",
     "age-encryption": "^0.3.1",
     "bcryptjs": "^3.0.2",
     "better-sqlite3": "^12.2.0",
