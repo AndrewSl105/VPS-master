@@ -1,12 +1,17 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
   changePasswordSchema,
   disable2faSchema,
   loginSchema,
+  passkeyRegisterSchema,
+  passkeyRenameSchema,
   setupSchema,
   sudoSchema,
   totpCodeSchema,
+  webauthnResponseSchema,
   type MeResponse,
+  type PasskeyDto,
   type SessionDto,
   type TwoFactorStatus,
 } from "@panel/shared";
@@ -14,7 +19,17 @@ import { config } from "../../config";
 import { audit } from "../../lib/audit";
 import { HttpError } from "../../lib/errors";
 import { clearSessionCookie, setSessionCookie } from "./plugin";
-import { grantSudo, sudoUntil } from "./sudo";
+import {
+  authenticationOptions,
+  deletePasskey,
+  listPasskeys,
+  registerPasskey,
+  registrationOptions,
+  renamePasskey,
+  userHasPasskeys,
+  verifyPasskey,
+} from "./passkeys";
+import { grantSudo, requireSudo, sudoUntil } from "./sudo";
 import {
   beginTotpSetup,
   checkPassword,
@@ -150,7 +165,12 @@ export async function authRoutes(app: FastifyInstance) {
   // ── Sudo mode (step-up auth for the host shell) ──
   app.get("/sudo", async (req) => {
     const t = sudoUntil(req.auth!.session.id);
-    return { active: t !== null, until: t ? new Date(t).toISOString() : null, requiresCode: !!me(req).totpSecretEnc };
+    return {
+      active: t !== null,
+      until: t ? new Date(t).toISOString() : null,
+      requiresCode: !!me(req).totpSecretEnc,
+      hasPasskeys: userHasPasskeys(req.auth!.user.id),
+    };
   });
 
   app.post("/sudo", { config: { rateLimit: LOGIN_RATE_LIMIT } }, async (req) => {
@@ -164,6 +184,70 @@ export async function authRoutes(app: FastifyInstance) {
     }
     const t = grantSudo(req.auth!.session.id);
     audit(req, { action: "auth.sudo" });
-    return { active: true, until: new Date(t).toISOString(), requiresCode: !!u.totpSecretEnc };
+    return { active: true, until: new Date(t).toISOString(), requiresCode: !!u.totpSecretEnc, hasPasskeys: userHasPasskeys(u.id) };
+  });
+
+  // ── Passkeys (fingerprint / Face ID / Windows Hello / security key) ──
+  app.get("/passkeys", async (req): Promise<PasskeyDto[]> => listPasskeys(req.auth!.user.id));
+
+  // Adding or removing a sign-in method is itself a privileged action.
+  app.post("/passkeys/options", async (req) => {
+    requireSudo(req, "Confirm it's you to add a passkey");
+    return registrationOptions(req, req.auth!.user);
+  });
+
+  app.post("/passkeys", async (req): Promise<PasskeyDto> => {
+    requireSudo(req, "Confirm it's you to add a passkey");
+    const body = passkeyRegisterSchema.parse(req.body);
+    const p = await registerPasskey(req, req.auth!.user.id, body.name, body.response as unknown as RegistrationResponseJSON);
+    audit(req, { action: "auth.passkey_added", targetType: "passkey", targetId: p.id, meta: { name: p.name } });
+    return p;
+  });
+
+  app.patch<{ Params: { id: string } }>("/passkeys/:id", async (req): Promise<PasskeyDto> => {
+    const { name } = passkeyRenameSchema.parse(req.body);
+    return renamePasskey(req.auth!.user.id, req.params.id, name);
+  });
+
+  app.delete<{ Params: { id: string } }>("/passkeys/:id", async (req) => {
+    requireSudo(req, "Confirm it's you to remove a passkey");
+    deletePasskey(req.auth!.user.id, req.params.id);
+    audit(req, { action: "auth.passkey_removed", targetType: "passkey", targetId: req.params.id });
+    return { ok: true };
+  });
+
+  // Sign-in without email or password: the device checks the fingerprint, the panel the signature.
+  app.post("/passkey/login/options", { config: { rateLimit: LOGIN_RATE_LIMIT } }, async (req) => authenticationOptions(req, "login", null));
+
+  app.post("/passkey/login", { config: { rateLimit: LOGIN_RATE_LIMIT } }, async (req, reply): Promise<MeResponse> => {
+    const body = webauthnResponseSchema.parse(req.body);
+    let user;
+    try {
+      user = await verifyPasskey(req, "login", null, body as unknown as AuthenticationResponseJSON);
+    } catch (err) {
+      audit(req, { action: "auth.login_failed", meta: { reason: "passkey" } });
+      throw err;
+    }
+    const session = createSession(user.id, req.ip, req.headers["user-agent"]);
+    setSessionCookie(reply, session);
+    audit(req, { action: "auth.login", userId: user.id, meta: { method: "passkey", passkey: user.passkeyName } });
+    return { user: { id: user.id, email: user.email }, setupRequired: false, csrfToken: session.csrfToken, version: config.PANEL_VERSION };
+  });
+
+  // Sudo mode with a passkey instead of password + code.
+  app.post("/sudo/passkey/options", async (req) => authenticationOptions(req, "sudo", req.auth!.user.id));
+
+  app.post("/sudo/passkey", { config: { rateLimit: LOGIN_RATE_LIMIT } }, async (req) => {
+    const body = webauthnResponseSchema.parse(req.body);
+    let pk;
+    try {
+      pk = await verifyPasskey(req, "sudo", req.auth!.user.id, body as unknown as AuthenticationResponseJSON);
+    } catch (err) {
+      audit(req, { action: "auth.sudo_failed", meta: { method: "passkey" } });
+      throw err;
+    }
+    const t = grantSudo(req.auth!.session.id);
+    audit(req, { action: "auth.sudo", meta: { method: "passkey", passkey: pk.passkeyName } });
+    return { active: true, until: new Date(t).toISOString(), requiresCode: !!me(req).totpSecretEnc, hasPasskeys: true };
   });
 }

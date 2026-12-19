@@ -2,6 +2,8 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import {
   ACTIVE_DEPLOY_STATUSES,
   type AuditEntryDto,
+  type PanelUpdateStatus,
+  type PasskeyDto,
   type SessionDto,
   type TwoFactorStatus,
   type CleanupPlan,
@@ -46,6 +48,7 @@ import {
   type TestConnectionResult,
   type UpdateProjectInput,
 } from "@panel/shared";
+import { createPasskey, signWithPasskey } from "../lib/passkey";
 import { serverApi, useServerId } from "./server-scope";
 import { api, ApiError, setCsrfToken } from "./client";
 
@@ -658,6 +661,72 @@ export interface SudoState {
   active: boolean;
   until: string | null;
   requiresCode: boolean;
+  /** The user has a passkey: sudo mode can be unlocked with a fingerprint instead of password + code. */
+  hasPasskeys?: boolean;
+}
+
+/** Sudo mode with a passkey (fingerprint / Face ID / Windows Hello). */
+export function useSudoPasskey() {
+  const qc = useQueryClient();
+  return useMutation<SudoState, ApiError, void>({
+    mutationFn: () => signWithPasskey<SudoState>("/auth/sudo/passkey/options", "/auth/sudo/passkey"),
+    onSuccess: (d) => qc.setQueryData(["sudo"], d),
+  });
+}
+
+export function usePasskeyLogin() {
+  const qc = useQueryClient();
+  return useMutation<MeResponse, ApiError, void>({
+    mutationFn: () => signWithPasskey<MeResponse>("/auth/passkey/login/options", "/auth/passkey/login"),
+    onSuccess: (me) => {
+      setCsrfToken(me.csrfToken);
+      qc.setQueryData(meKey, me);
+    },
+  });
+}
+
+export function usePasskeys() {
+  return useQuery({ queryKey: ["passkeys"], queryFn: () => api<PasskeyDto[]>("/auth/passkeys") });
+}
+
+export function usePasskeyMutations() {
+  const qc = useQueryClient();
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["passkeys"] });
+    void qc.invalidateQueries({ queryKey: ["sudo"] });
+  };
+  return {
+    add: useMutation<PasskeyDto, ApiError, string>({ mutationFn: (name) => createPasskey<PasskeyDto>(name), onSuccess: refresh }),
+    rename: useMutation<PasskeyDto, ApiError, { id: string; name: string }>({
+      mutationFn: ({ id, name }) => api<PasskeyDto>(`/auth/passkeys/${id}`, { method: "PATCH", body: { name } }),
+      onSuccess: refresh,
+    }),
+    remove: useMutation<{ ok: true }, ApiError, string>({
+      mutationFn: (id) => api<{ ok: true }>(`/auth/passkeys/${id}`, { method: "DELETE" }),
+      onSuccess: refresh,
+    }),
+  };
+}
+
+// ───────────── Panel self-update ─────────────
+
+/** Polls fast while an update runs; the panel itself restarts in the middle, so errors are expected. */
+export function usePanelUpdate(watching: boolean) {
+  return useQuery({
+    queryKey: ["panel-update"],
+    queryFn: () => api<PanelUpdateStatus>("/system/update"),
+    refetchInterval: watching ? 3000 : false,
+    retry: watching ? 100 : 1,
+    retryDelay: 3000,
+  });
+}
+
+export function useStartPanelUpdate() {
+  const qc = useQueryClient();
+  return useMutation<PanelUpdateStatus, ApiError, void>({
+    mutationFn: () => api<PanelUpdateStatus>("/system/update", { method: "POST" }),
+    onSuccess: (d) => qc.setQueryData(["panel-update"], d),
+  });
 }
 
 export function useSudo() {

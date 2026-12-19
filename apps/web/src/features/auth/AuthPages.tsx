@@ -2,7 +2,8 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Navigate, useNavigate } from "react-router";
 import { loginSchema, PASSWORD_MIN, setupSchema } from "@panel/shared";
 import type { ApiError } from "../../api/client";
-import { useLogin, useMe, useSetup } from "../../api/hooks";
+import { useLogin, useMe, usePasskeyLogin, useSetup } from "../../api/hooks";
+import { isCancelled, passkeysSupported } from "../../lib/passkey";
 import { Button } from "../../ui/Button";
 import { Callout, Skeleton } from "../../ui/Feedback";
 import { Icon, Logo } from "../../ui/Icon";
@@ -111,6 +112,7 @@ export function SetupPage() {
 export function LoginPage() {
   const me = useMe();
   const login = useLogin();
+  const passkeyLogin = usePasskeyLogin();
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -184,6 +186,26 @@ export function LoginPage() {
           <button type="button" className="cursor-pointer text-[13px] text-muted hover:text-fg" onClick={() => (setNeedTotp(false), setTotp(""), setErrors({}))}>
             ← Back
           </button>
+        )}
+        {!needTotp && passkeysSupported() && (
+          <>
+            <div className="flex items-center gap-3 text-[12px] tracking-wide text-muted uppercase">
+              <span className="h-px flex-1 bg-line-soft" /> or <span className="h-px flex-1 bg-line-soft" />
+            </div>
+            <Button
+              type="button"
+              className="h-10 w-full"
+              loading={passkeyLogin.isPending}
+              onClick={() =>
+                passkeyLogin.mutate(undefined, {
+                  onSuccess: () => navigate("/", { replace: true }),
+                  onError: (err) => !isCancelled(err) && setErrors({ form: err.message }),
+                })
+              }
+            >
+              <Icon name="fingerprint" size={18} /> Sign in with a passkey
+            </Button>
+          </>
         )}
       </form>
     </AuthLayout>

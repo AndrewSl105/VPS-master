@@ -54,6 +54,7 @@ export function navFor(serverId: string): NavSection[] {
         { to: "/settings/security", label: "Security", icon: "shield" },
         { to: "/settings/api", label: "API & MCP", icon: "key" },
         { to: "/settings/audit", label: "Audit log", icon: "list" },
+        { to: "/settings/updates", label: "Updates", icon: "download" },
       ],
     },
   ];

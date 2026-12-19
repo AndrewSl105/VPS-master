@@ -1225,9 +1225,9 @@ function ServerDangerZone({ server }: { server: ServerDto }) {
         <div className="flex flex-col gap-3 text-sm">
           {twins.length > 0 && (
             <p role="alert" className="rounded border border-[var(--danger)] p-3 text-[13px]">
-              This machine is also in the panel as <span className="font-medium">{twins.join(", ")}</span>. Both use the same Caddy and{" "}
-              <span className="font-mono">/var/lib/panel-node</span>, so only “Only detach” is possible: “Stop and delete” would take their domains and
-              projects down too.
+              <span className="font-medium">{twins.join(", ")}</span> has the same address or SSH host key: most likely this same machine, sharing one
+              Caddy and <span className="font-mono">/var/lib/panel-node</span>. “Stop and delete” would take its domains and projects down too, so only
+              “Only detach” is possible here.
             </p>
           )}
           {(

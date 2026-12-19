@@ -31,6 +31,7 @@ import { containerStats } from "./modules/docker/stats";
 import { dockerWsRoutes } from "./modules/docker/ws";
 import { projectLogsWsRoutes } from "./modules/docker/project-logs";
 import { settingsRoutes } from "./modules/settings/routes";
+import { systemRoutes } from "./modules/system/routes";
 import { metricsRoutes, metricsWsRoutes } from "./modules/metrics/routes";
 import { startMetricsStore } from "./modules/metrics/store";
 import { cleanupRoutes, startCleanupScheduler } from "./modules/cleanup/routes";
@@ -109,6 +110,7 @@ async function main() {
   await app.register(dockerRoutes, { prefix: "/api/servers/:serverId" });
   await app.register(dockerRoutes, { prefix: "/api" }); // deprecated aliases for the local server
   await app.register(settingsRoutes, { prefix: "/api" });
+  await app.register(systemRoutes, { prefix: "/api" });
   await app.register(metricsRoutes, { prefix: "/api" });
   await app.register(metricsWsRoutes);
   await app.register(cleanupRoutes, { prefix: "/api" });

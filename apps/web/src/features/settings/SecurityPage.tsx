@@ -4,9 +4,12 @@ import { changePasswordSchema } from "@panel/shared";
 import {
   useChangePassword,
   useGeneralSettings,
+  usePasskeyMutations,
+  usePasskeys,
   useRevokeOtherSessions,
   useSaveGeneralSettings,
   useSessions,
+  useSudo,
   useTwoFactor,
   useTwoFactorMutations,
 } from "../../api/hooks";
@@ -19,6 +22,8 @@ import { Icon } from "../../ui/Icon";
 import { Field, Input } from "../../ui/Input";
 import { Modal } from "../../ui/Modal";
 import { SudoDialog } from "../../ui/SudoDialog";
+import { useSudoRetry } from "../../ui/useSudoRetry";
+import { deviceName, isCancelled, passkeysSupported } from "../../lib/passkey";
 import { Switch } from "../../ui/Controls";
 import { useToast } from "../../ui/Toast";
 import { downloadText } from "../projects/DeployLogView";
@@ -28,7 +33,14 @@ export function SecurityPage() {
   return (
     <div className="max-w-[760px]">
       <h1 className="text-[40px] leading-tight font-semibold tracking-[-0.02em]">Security</h1>
-      <Section title="Two-factor authentication" className="mt-8" description="Require a code from an authenticator app (1Password, Authy, Google Authenticator…) at sign-in.">
+      <Section
+        title="Passkeys"
+        className="mt-8"
+        description="Sign in and confirm admin actions with your fingerprint, face or device PIN (Touch ID, Face ID, Windows Hello, a phone or a security key). No password or code needed."
+      >
+        <PasskeysSetting />
+      </Section>
+      <Section title="Two-factor authentication" description="Require a code from an authenticator app (1Password, Authy, Google Authenticator…) at sign-in.">
         <TwoFactorSetting />
       </Section>
       <Section title="Password">
@@ -50,6 +62,95 @@ export function SecurityPage() {
         Locked out? On the server run <span className="font-mono text-fg">sudo ./install.sh --reset-2fa</span> or{" "}
         <span className="font-mono text-fg">--reset-password</span> from the panel directory.
       </p>
+    </div>
+  );
+}
+
+function PasskeysSetting() {
+  const { data, isPending } = usePasskeys();
+  const m = usePasskeyMutations();
+  const { toast } = useToast();
+  const sudo = useSudoRetry("Adding or removing a passkey.");
+  const sudoState = useSudo();
+  const [confirming, setConfirming] = useState(false);
+  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
+  const supported = passkeysSupported();
+  const unlocked = !!sudoState.data?.active;
+
+  // Browsers (Safari above all) only open the passkey prompt right after a click: confirm first,
+  // then a second click creates the passkey, instead of starting it automatically after the dialog.
+  const add = () => {
+    if (!unlocked) return setConfirming(true);
+    m.add.mutate(deviceName(), {
+      onSuccess: (p) => toast(`Passkey “${p.name}” added`),
+      onError: (e) => {
+        if (isCancelled(e)) return;
+        if (e.code === "sudo_required") return setConfirming(true);
+        toast(e.message, "error");
+      },
+    });
+  };
+  const remove = (id: string, name: string) =>
+    sudo.run(
+      (onError) => m.remove.mutate(id, { onSuccess: () => toast(`Passkey “${name}” removed`), onError }),
+      (e) => toast(e.message, "error"),
+    );
+
+  if (isPending || !data) return <Skeleton className="h-16" />;
+  return (
+    <div className="flex flex-col gap-3">
+      {!supported && (
+        <Callout tone="warn">
+          <Icon name="alert" className="mt-0.5 shrink-0" /> This browser can’t use passkeys here (they need a recent browser and the panel opened over HTTPS).
+        </Callout>
+      )}
+      {data.length > 0 && (
+        <ul className="border-strong divide-y divide-line-soft">
+          {data.map((p) => (
+            <li key={p.id} className="flex items-center justify-between gap-4 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <Icon name="fingerprint" size={18} className="shrink-0" />
+                {editing?.id === p.id ? (
+                  <form
+                    className="flex gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      m.rename.mutate(editing, { onSuccess: () => setEditing(null), onError: (err) => toast(err.message, "error") });
+                    }}
+                  >
+                    <Input aria-label="Passkey name" value={editing.name} maxLength={60} onChange={(e) => setEditing({ ...editing, name: e.target.value })} autoFocus />
+                    <Button type="submit" loading={m.rename.isPending} disabled={!editing.name.trim()}>
+                      Save
+                    </Button>
+                  </form>
+                ) : (
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium">{p.name}</div>
+                    <div className="text-[13px] text-muted">
+                      Added {formatRelative(p.createdAt)} · {p.lastUsedAt ? `last used ${formatRelative(p.lastUsedAt)}` : "never used"}
+                    </div>
+                  </div>
+                )}
+              </div>
+              {editing?.id !== p.id && (
+                <div className="flex shrink-0 gap-2">
+                  <Button onClick={() => setEditing({ id: p.id, name: p.name })}>Rename</Button>
+                  <Button variant="danger" loading={m.remove.isPending && m.remove.variables === p.id} onClick={() => remove(p.id, p.name)}>
+                    Remove
+                  </Button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div>
+        <Button variant={data.length && !unlocked ? "secondary" : "primary"} disabled={!supported} loading={m.add.isPending} onClick={add}>
+          <Icon name="fingerprint" size={16} /> {unlocked ? "Create the passkey now" : data.length ? "Add another passkey" : "Add a passkey"}
+        </Button>
+      </div>
+      <SudoDialog open={confirming} onOpenChange={setConfirming} reason="Adding a passkey." onConfirmed={() => setConfirming(false)} />
+      {sudo.dialog}
     </div>
   );
 }
