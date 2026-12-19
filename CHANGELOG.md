@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — One machine, one server record
+
+A VPS added twice (once over SSH, once with the agent) shares one node stack: one Caddy, one `/var/lib/panel-node`. Each record pushed its own Caddy config over the other's, so deleting a project or a server on one record dropped every domain of the other, and "Stop and delete" on one removed the Caddy and the project checkouts (with their untracked `.env` files) the other was running on.
+
+- **A machine can't be added twice.** Adding a server over SSH, its host key at "Connect", its public IPs at the IP step, and enrolling an agent for a new record are refused when another record has the same address or SSH host key; the message names that server and points to "Switch to the agent…" on it.
+- **"Stop and delete" is refused on a machine that is also another record.** The API answers `409 shared_node_stack`; the remove dialog says which record shares the machine and disables the option, leaving "Only detach". `ServerDto.sameMachineAs` lists those records.
+- **Caddy is not overwritten when it serves another record's domains.** Before a push the panel reads the running config; if it routes hostnames of projects on another record of the same machine, the sync is skipped with an error naming them instead of dropping their routes. A route left behind by a project now on a different machine is still cleaned up as before.
+
 ## Unreleased — Environment editor: edit and copy hidden values
 
 - **Clicking a hidden value no longer empties it.** The editor loads the current value first and opens the field with it, so it can be checked and corrected in place; leaving it unchanged changes nothing.
