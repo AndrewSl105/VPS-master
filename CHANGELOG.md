@@ -1,11 +1,24 @@
 # Changelog
 
+## Unreleased — Passkeys: sign in and confirm with a fingerprint
+
+- **Passkeys** (Settings → Security): Touch ID, Face ID, Windows Hello, a phone or a security key. Adding or removing one needs "Confirm it's you" first; each can be renamed and shows when it was last used.
+- **Sign in with a passkey**: one button on the sign-in page, no email or password. Passkeys are discoverable and the device must verify the user (fingerprint, face or PIN, `userVerification: required`), so a passkey counts as both factors: no 2FA code is asked.
+- **"Confirm it's you" with a passkey**: every admin action that asks for the password (removing a server, restores, the root shell, adding a passkey…) can be unlocked with the fingerprint instead; the password stays available as a fallback.
+- Passkeys are bound to the panel's domain (`PANEL_DOMAIN`, HTTPS); localhost works for development. Challenges are single use, expire after 5 min and are tied to their purpose (a sign-in challenge can't unlock sudo mode, and sudo accepts only the signed-in user's passkeys). Sign-ins, sudo, additions and removals are audited with the passkey's name.
+
+## Unreleased — Update the panel from the browser
+
+- **Settings → Updates → "Update from GitHub"** pulls the panel's branch, rebuilds and restarts it, exactly like `sudo ./install.sh --update`, and shows the version, branch and commit. Needs "Confirm it's you" (password or passkey).
+- The panel can't rebuild itself from inside its own container, so it starts a one-shot sibling container (`panel-self-update`, `alpine`, privileged, host PID namespace) that runs install.sh on the host with `nsenter`; it survives the panel's restart. The panel already holds the Docker socket, so this grants nothing new. Output goes to `<data>/self-update.log` with the exit code next to it; the page follows the update across the restart, shows the log and reloads when it's done.
+- Not available (and says why) when the panel wasn't started by install.sh's docker compose or its folder isn't a git checkout.
+
 ## Unreleased — One machine, one server record
 
 A VPS added twice (once over SSH, once with the agent) shares one node stack: one Caddy, one `/var/lib/panel-node`. Each record pushed its own Caddy config over the other's, so deleting a project or a server on one record dropped every domain of the other, and "Stop and delete" on one removed the Caddy and the project checkouts (with their untracked `.env` files) the other was running on.
 
-- **A machine can't be added twice.** Adding a server over SSH, its host key at "Connect", its public IPs at the IP step, and enrolling an agent for a new record are refused when another record has the same address or SSH host key; the message names that server and points to "Switch to the agent…" on it.
-- **"Stop and delete" is refused on a machine that is also another record.** The API answers `409 shared_node_stack`; the remove dialog says which record shares the machine and disables the option, leaving "Only detach". `ServerDto.sameMachineAs` lists those records.
+- **An SSH server can't be added twice.** Onboarding stops at "Connect" when another record has the same SSH host key, and at the IP step when a public address on the machine's own interface belongs to another record; the message names that server and points to "Switch to the agent…" on it. A shared address alone is not refused (several machines behind one NAT share it; agents are made for that), so agent enrollment is not blocked by its IP.
+- **"Stop and delete" is refused when another record has the same address or host key** (`409 shared_node_stack`): the remove dialog names it and disables the option, leaving "Only detach". `ServerDto.sameMachineAs` lists those records.
 - **Caddy is not overwritten when it serves another record's domains.** Before a push the panel reads the running config; if it routes hostnames of projects on another record of the same machine, the sync is skipped with an error naming them instead of dropping their routes. A route left behind by a project now on a different machine is still cleaned up as before.
 
 ## Unreleased — Environment editor: edit and copy hidden values

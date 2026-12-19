@@ -52,6 +52,7 @@ import { DomainsSettingsPage, ProjectDomainsTab } from "./features/domains/Domai
 import { AuditPage } from "./features/settings/AuditPage";
 import { BackupsSettingsPage, ProjectBackupsTab } from "./features/backups/BackupPages";
 import { ApiPage } from "./features/settings/ApiPage";
+import { UpdatePage } from "./features/settings/UpdatePage";
 import { AppShell } from "./layout/AppShell";
 import { ALL_NAV_ITEMS } from "./layout/nav";
 import { ToastProvider } from "./ui/Toast";
@@ -167,6 +168,7 @@ const router = createBrowserRouter([
       { path: "settings/audit", element: <AuditPage /> },
       { path: "settings/backups", element: <BackupsSettingsPage /> },
       { path: "settings/api", element: <ApiPage /> },
+      { path: "settings/updates", element: <UpdatePage /> },
       { path: "env-groups/:groupId", element: <EnvGroupPage /> },
       ...ALL_NAV_ITEMS.filter((i) => i.phase).map((i) => ({ path: i.to.slice(1), element: <PlaceholderPage /> })),
       { path: "*", element: <NotFoundPage /> },
