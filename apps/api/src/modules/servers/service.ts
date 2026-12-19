@@ -24,6 +24,7 @@ import { agentHub } from "../../nodes/agent/hub";
 import { bundledAgentVersion } from "../agents/routes";
 import { reprovisionPending } from "./reprovision";
 import { addAuthorizedKey, forgetOnboarding, onboardingJob, removeAuthorizedKey, startOnboarding } from "./onboarding";
+import { sameMachineAs, sameMachineMessage } from "./same-machine";
 import { NODE_CADDY_ADMIN_DIR, NODE_DATA_DIR, NODE_STACK_PROJECT, nodeDirs } from "./stack";
 
 /** Writes the audit entry (session user or API token). Never receives secrets. */
@@ -64,6 +65,7 @@ export function serverDto(row: ServerRow): ServerDto {
     agentConnected: !!agentHub.session(row.id),
     hasSshAccess: !!(row.sshPrivateKeyEnc && row.hostKeyFingerprint),
     reprovisionPending: reprovisionPending(row),
+    sameMachineAs: sameMachineAs(row).map((s) => s.name),
     onboarding: job && job.state.status !== "done" ? job.snapshot() : null,
   };
 }
@@ -93,6 +95,8 @@ export function addServer(input: unknown, actor: ServerActor, log?: FastifyBaseL
     .all()
     .find((s) => s.host?.toLowerCase() === body.host.toLowerCase() && (s.port ?? 22) === body.port);
   if (dup) throw new HttpError(409, "exists", `This server is already added as "${dup.name}"`);
+  const twin = sameMachineAs({ host: body.host });
+  if (twin.length) throw new HttpError(409, "same_machine", sameMachineMessage(twin));
   let name = body.name ?? body.host;
   if (!nameFree(name)) {
     if (body.name) throw new HttpError(409, "exists", `A server named "${name}" already exists`);
@@ -226,6 +230,17 @@ export async function removeServer(serverId: string, input: unknown, actor: Serv
   const job = onboardingJob(row.id);
   if (job && (job.state.status === "running" || job.state.status === "awaiting_confirmation")) {
     throw new HttpError(409, "onboarding", "Setup is still running on this server");
+  }
+
+  if (body.mode === "purge") {
+    const twin = sameMachineAs(row);
+    if (twin.length) {
+      throw new HttpError(
+        409,
+        "shared_node_stack",
+        `"Stop and delete" would also take down ${twin.map((s) => `"${s.name}"`).join(", ")}: it is the same machine and uses the same Caddy and ${row.dataDir}. Choose "Only detach".`,
+      );
+    }
   }
 
   const warnings: string[] = [];

@@ -129,6 +129,11 @@ export interface ServerDto {
   hasSshAccess: boolean;
   /** A rebuild was requested and waits for the agent to connect (agent path). */
   reprovisionPending: boolean;
+  /**
+   * Names of other server records on the same machine (same address or SSH host key). They share one
+   * node stack (Caddy, /var/lib/panel-node), so "Stop and delete" on one would take down the others.
+   */
+  sameMachineAs: string[];
   /** Present while onboarding runs or after it failed. */
   onboarding: OnboardingState | null;
 }
