@@ -11,6 +11,7 @@ import { useProjectContext } from "../projects/ProjectLayout";
 import { DetailsPanel } from "./DetailsPanel";
 import { Histogram, WINDOW_MIN } from "./Histogram";
 import { LogList, rowKey, type ListItem } from "./LogList";
+import { PreviousLogs } from "./PreviousLogs";
 import { useProjectLogs, type StreamState } from "./useProjectLogs";
 import {
   classOf,
@@ -128,6 +129,7 @@ export function ProjectLogsTab() {
         setTail={setTail}
         now={now}
       />
+      <PreviousLogs projectId={project.id} service={service} />
     </div>
   );
 }

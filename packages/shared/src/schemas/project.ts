@@ -231,3 +231,31 @@ export const createApiTokenSchema = z.object({
   scope: apiTokenScopeSchema,
   expiresInDays: z.number().int().min(1).max(3650).nullable(),
 });
+
+/** A container a deploy replaced, whose last log lines the panel kept (GET /projects/:id/previous-logs). */
+export interface PreviousLogMetaDto {
+  /** File id, used to read the lines. */
+  id: string;
+  service: string;
+  containerName: string;
+  containerId: string;
+  image: string;
+  /** The deploy that replaced it. */
+  deploymentId: string;
+  replacedAt: string;
+  /** "running" if it was still up when replaced, otherwise its last state (exited, dead, …). */
+  state: string;
+  exitCode: number | null;
+  lineCount: number;
+}
+
+export interface PreviousLogLineDto {
+  /** ISO timestamp from Docker, when the line had one. */
+  t: string | null;
+  stream: "out" | "err";
+  text: string;
+}
+
+export interface PreviousLogDto extends PreviousLogMetaDto {
+  lines: PreviousLogLineDto[];
+}

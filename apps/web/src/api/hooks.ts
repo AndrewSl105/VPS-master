@@ -40,6 +40,8 @@ import {
   type MeResponse,
   type OverviewResponse,
   type ProjectDto,
+  type PreviousLogDto,
+  type PreviousLogMetaDto,
   type SetupInput,
   type TestConnectionResult,
   type UpdateProjectInput,
@@ -110,6 +112,24 @@ export function useProject(idOrSlug: string | undefined) {
     queryFn: () => api<ProjectDto>(`/projects/${encodeURIComponent(idOrSlug!)}`),
     enabled: !!idOrSlug,
     refetchInterval: (q) => (isActive(q.state.data?.latestDeployment) ? 2_000 : 10_000),
+  });
+}
+
+/** Logs of containers that deploys replaced, newest first. */
+export function usePreviousLogs(projectId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: ["previous-logs", projectId],
+    queryFn: () => api<PreviousLogMetaDto[]>(`/projects/${projectId}/previous-logs`),
+    enabled: !!projectId && enabled,
+  });
+}
+
+export function usePreviousLog(projectId: string | undefined, file: string | undefined) {
+  return useQuery({
+    queryKey: ["previous-logs", projectId, file],
+    queryFn: () => api<PreviousLogDto>(`/projects/${projectId}/previous-logs/${encodeURIComponent(file!)}`),
+    enabled: !!projectId && !!file,
+    staleTime: Infinity, // a saved log never changes
   });
 }
 

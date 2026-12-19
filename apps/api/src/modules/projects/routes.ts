@@ -22,6 +22,7 @@ import { ulid } from "../../lib/ids";
 import { gitCacheDir, panelProjectPaths, projectPaths } from "../../lib/paths";
 import { isProvisioned, LOCAL_SERVER_ID, nodes } from "../../nodes/registry";
 import { compose, composeLocation, composeServiceNames } from "../deploy/compose";
+import { listPreviousLogs, readPreviousLog } from "../deploy/previous-logs";
 import { deployQueue } from "../deploy/queue";
 import { checkout, ensureBareRepo, ensureRepo, fetchRef, fileExistsAt, generateDeployKey, gitAuth, lsRemote, randomSecret, revParse } from "../git/git";
 import { removeProjectProxyNetwork, syncCaddy } from "../domains/caddy";
@@ -39,6 +40,14 @@ export async function projectRoutes(app: FastifyInstance) {
   app.get("/projects", async (): Promise<ProjectDto[]> => projectDtos(db.select().from(projects).orderBy(asc(projects.name)).all()));
 
   app.get<{ Params: { id: string } }>("/projects/:id", async (req) => projectDto(getProject(req.params.id)));
+
+  // Logs of containers that deploys replaced (kept by the deploy; Docker drops them with the container).
+  app.get<{ Params: { id: string } }>("/projects/:id/previous-logs", async (req) => listPreviousLogs(getProject(req.params.id).slug));
+  app.get<{ Params: { id: string; file: string } }>("/projects/:id/previous-logs/:file", async (req) => {
+    const log = readPreviousLog(getProject(req.params.id).slug, req.params.file);
+    if (!log) throw new HttpError(404, "not_found", "No such saved log");
+    return log;
+  });
 
   app.post("/projects", async (req): Promise<ProjectDto> => {
     const body = createProjectSchema.parse(req.body);
