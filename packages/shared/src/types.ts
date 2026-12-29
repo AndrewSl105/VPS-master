@@ -464,6 +464,36 @@ export interface TwoFactorStatus {
   recoveryCodesLeft: number;
 }
 
+/** A passkey (Touch ID, Windows Hello, a phone or a security key) of the signed-in user. */
+export interface PasskeyDto {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+/** Self-update of the panel (git pull + rebuild on the host, see install.sh --update). */
+export interface PanelUpdateStatus {
+  /** The updater container is running right now. */
+  running: boolean;
+  version: string;
+  /** Commit the panel's checkout is on (short), when readable. */
+  commit: string | null;
+  branch: string | null;
+  /** The checkout on the host the update runs in, or why it can't. */
+  repoDir: string | null;
+  available: boolean;
+  unavailableReason: string | null;
+  last: {
+    startedAt: string;
+    finishedAt: string | null;
+    exitCode: number | null;
+    fromCommit: string | null;
+    /** Last lines of the update log. */
+    log: string;
+  } | null;
+}
+
 export interface SessionDto {
   id: string; // short, non-secret prefix
   current: boolean;

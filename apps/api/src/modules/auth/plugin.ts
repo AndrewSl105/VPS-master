@@ -18,7 +18,14 @@ declare module "fastify" {
 }
 
 /** Routes reachable without a session. */
-const PUBLIC_ROUTES = new Set(["/api/health", "/api/auth/me", "/api/auth/setup", "/api/auth/login"]);
+const PUBLIC_ROUTES = new Set([
+  "/api/health",
+  "/api/auth/me",
+  "/api/auth/setup",
+  "/api/auth/login",
+  "/api/auth/passkey/login/options",
+  "/api/auth/passkey/login",
+]);
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 export function setSessionCookie(reply: FastifyReply, s: NewSession) {

@@ -40,6 +40,22 @@ export const sessions = sqliteTable("sessions", {
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 }, (t) => [index("sessions_expires_idx").on(t.expiresAt)]);
 
+/**
+ * WebAuthn credentials (passkeys: Touch ID / Windows Hello / a security key). Sign-in and sudo mode
+ * without the password; the authenticator itself checks the fingerprint (userVerification required).
+ */
+export const passkeys = sqliteTable("passkeys", {
+  id: id(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  credentialId: text("credential_id").notNull().unique(), // base64url
+  publicKey: text("public_key").notNull(), // base64url COSE key
+  counter: integer("counter").notNull().default(0),
+  transports: text("transports", { mode: "json" }).$type<string[]>(),
+  name: text("name").notNull(),
+  createdAt: createdAt(),
+  lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+}, (t) => [index("passkeys_user_idx").on(t.userId)]);
+
 // ───────────────────────── Servers (nodes) ─────────────────────────
 
 /**

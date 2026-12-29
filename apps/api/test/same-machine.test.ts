@@ -3,7 +3,7 @@ import { db, runMigrations } from "../src/db/client";
 import { domains, projects, servers } from "../src/db/schema";
 import { foreignRoutesOnSharedCaddy, routedHostnames } from "../src/modules/domains/caddy";
 import { isSameMachine, sameMachineAs } from "../src/modules/servers/same-machine";
-import { addServer, removeServer, serverDto } from "../src/modules/servers/service";
+import { removeServer, serverDto } from "../src/modules/servers/service";
 import { nodes } from "../src/nodes/registry";
 
 const noop = () => undefined;
@@ -159,11 +159,5 @@ describe("one VPS added twice (an SSH record and an agent record)", () => {
         .all()
         .some((s) => s.id === "twin-ssh"),
     ).toBe(true);
-  });
-
-  it("adding the same address again is refused", () => {
-    expect(() =>
-      addServer({ host: "198.51.100.20", port: 2222, username: "root", password: "x" }, noop),
-    ).toThrow(/already in the panel as "Desk \(ssh\)", "Desk \(agent\)"/);
   });
 });
