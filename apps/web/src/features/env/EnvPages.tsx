@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { envGroupSchema } from "@panel/shared";
 import type { ApiError } from "../../api/client";
 import { useEnvGroup, useEnvGroupMutations, useEnvGroups } from "../../api/hooks";
@@ -15,19 +15,64 @@ import { useToast } from "../../ui/Toast";
 import { NotFoundPage } from "../placeholder/PlaceholderPage";
 import { useProjectContext } from "../projects/ProjectLayout";
 import { EnvEditor } from "./EnvEditor";
+import { EnvFileBar, EnvFileSetup, EnvFileStatus, useEnvFileList } from "./EnvFiles";
 import { EnvHistory } from "./EnvHistory";
 
 export function ProjectEnvironmentTab() {
   const { project } = useProjectContext();
-  const scope = { kind: "project" as const, id: project.id };
+  const [params, setParams] = useSearchParams();
+  const [dirty, setDirty] = useState(false);
+  const [next, setNext] = useState<string | null>(null); // file to open once unsaved changes are given up
+  const list = useEnvFileList(project.id);
+  const path = params.get("file") ?? "";
+  const file = path ? list.files.find((f) => f.path === path) : undefined;
+  const open = (p: string) => setParams(p ? { file: p } : {}, { replace: true });
+  const scope = { kind: "project" as const, id: project.id, file: path || undefined };
+
   return (
     <>
-      <Section title="Environment variables" description={`Written to .env next to ${project.composePath} on each deploy. Project values override groups.`}>
-        <EnvEditor scope={scope} projectSlug={project.slug} />
+      <Section
+        title="Environment variables"
+        description={
+          path
+            ? `Values of ${path}. Once the panel manages this file, it is written on each deploy.`
+            : `Written to .env next to ${project.composePath} on each deploy. Project values override groups.`
+        }
+      >
+        <EnvFileBar list={list} selected={path} onSelect={(p) => p !== path && (dirty ? setNext(p) : open(p))} />
+        {!path ? (
+          <EnvEditor scope={scope} projectSlug={project.slug} onDirtyChange={setDirty} />
+        ) : !file ? (
+          list.loading ? (
+            <Skeleton className="h-72" />
+          ) : (
+            <p className="text-[13px] text-muted">{path} is not among the project’s env files.</p>
+          )
+        ) : file.managed ? (
+          <>
+            <EnvFileStatus projectId={project.id} file={file} dirty={dirty} onUnmanaged={() => open("")} />
+            <EnvEditor scope={scope} projectSlug={project.slug} onDirtyChange={setDirty} />
+          </>
+        ) : (
+          <EnvFileSetup key={path} projectId={project.id} file={file} />
+        )}
       </Section>
-      <Section title="Version history" description="Every save is a version. Restore one to roll the variables back.">
-        <EnvHistory scope={scope} projectSlug={project.slug} />
-      </Section>
+      {(!path || file?.managed) && (
+        <Section title="Version history" description="Every save is a version. Restore one to roll the variables back.">
+          <EnvHistory key={path} scope={scope} projectSlug={project.slug} />
+        </Section>
+      )}
+      <ConfirmDialog
+        open={next !== null}
+        onOpenChange={(o) => !o && setNext(null)}
+        title="Discard unsaved changes?"
+        description={`Your changes to ${path || ".env"} are not saved yet.`}
+        confirmLabel="Discard"
+        onConfirm={() => {
+          open(next ?? "");
+          setNext(null);
+        }}
+      />
     </>
   );
 }

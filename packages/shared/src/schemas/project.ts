@@ -58,8 +58,12 @@ export const envGroupSchema = z.object({
   description: z.string().trim().max(300).optional(),
 });
 
+/** A path as listed by GET /projects/:id/env-files/scan (never used as is: it must match a listed or managed file). */
+export const envFileSchema = z.object({ path: z.string().min(1).max(500) });
+export const envFileImportSchema = envFileSchema.extend({ confirmHash: z.string().max(64).optional() });
+
 export const revealSchema = z.object({
-  scope: z.union([z.object({ projectId: z.string() }), z.object({ envGroupId: z.string() })]),
+  scope: z.union([z.object({ projectId: z.string(), file: z.string().max(500).optional() }), z.object({ envGroupId: z.string() })]),
   key: z.string().regex(ENV_KEY_RE),
   versionId: z.string().optional(),
 });

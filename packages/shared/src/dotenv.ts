@@ -20,7 +20,7 @@ export interface DotenvResult {
 
 /**
  * Parses .env text: `KEY=value`, `export KEY=value`, comments, blank lines,
- * 'single' (literal), "double" (escapes \n \t \" \\, may span lines), and inline `# comments`
+ * 'single' (literal) and "double" (escapes \n \t \" \\), both may span lines, and inline `# comments`
  * after unquoted values.
  */
 export function parseDotenv(text: string): DotenvResult {
@@ -70,12 +70,17 @@ export function parseDotenv(text: string): DotenvResult {
         .replace(/\\(.)/g, (_, c: string) => (c === "n" ? "\n" : c === "t" ? "\t" : c === "r" ? "\r" : c));
       i = j;
     } else if (rest.startsWith("'")) {
-      const end = rest.indexOf("'", 1);
+      // Single-quoted, possibly multi-line. Without a closing quote only this line is an error.
+      let body = rest.slice(1);
+      let j = i;
+      while (!body.includes("'") && j + 1 < lines.length) body += "\n" + lines[++j];
+      const end = body.indexOf("'");
       if (end === -1) {
         errors.push({ line: lineNo, message: "Unterminated single quote" });
         continue;
       }
-      value = rest.slice(1, end);
+      value = body.slice(0, end);
+      i = j;
     } else {
       const hash = rest.search(/\s#/);
       if (hash !== -1) rest = rest.slice(0, hash);
@@ -100,12 +105,16 @@ function findClosingQuote(s: string): number {
   return -1;
 }
 
-/** Quote a value so docker compose reads it back literally. */
+/**
+ * Quote a value so docker compose reads it back literally. Compose expands $VAR in unquoted and
+ * double-quoted values, and lets a trailing backslash escape a closing single quote.
+ */
 export function quoteDotenvValue(value: string): string {
   if (/^[A-Za-z0-9_\-.:/@+,=%]*$/.test(value)) return value;
-  // Single quotes: literal, no interpolation. Not usable with ' or newlines.
-  if (!value.includes("'") && !/[\n\r]/.test(value)) return `'${value}'`;
-  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r")}"`;
+  // Single quotes: literal, no interpolation. Not usable with ', newlines or a trailing backslash.
+  if (!/['\n\r]/.test(value) && !value.endsWith("\\")) return `'${value}'`;
+  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/\n/g, "\\n").replace(/\r/g, "\\r");
+  return `"${escaped}"`;
 }
 
 export function serializeDotenv(entries: { key: string; value: string }[]): string {

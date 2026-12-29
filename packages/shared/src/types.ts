@@ -148,6 +148,30 @@ export interface EnvDto {
   versionCount: number;
 }
 
+/** An env file besides the main .env, named by `env_file` in the compose file. */
+export interface EnvFileDto {
+  /** Relative to the repository root (absolute when outside it). */
+  path: string;
+  /** Imported or created here: the panel writes it on every deploy. */
+  managed: boolean;
+  /** changed: managed, and edited on the server since the panel last read or wrote it. */
+  state: "present" | "missing" | "changed" | "unknown";
+  varCount: number | null;
+  required: boolean;
+  services: string[];
+  /** Why it can't be managed. */
+  blocked: string | null;
+}
+
+export interface EnvFileImportResult {
+  /** false: nothing was saved, send `hash` back as confirmHash to accept `expanded`. */
+  imported: boolean;
+  count: number;
+  /** Variables whose text in the file differs from what containers receive ($VAR expanded by Compose). */
+  expanded: string[];
+  hash: string;
+}
+
 export interface EnvVersionDto {
   id: string;
   version: number;

@@ -1,11 +1,15 @@
 import { and, asc, desc, eq, lt } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  envFileImportSchema,
+  envFileSchema,
   envGroupSchema,
   envSaveSchema,
   revealSchema,
   type EnvDiffEntry,
   type EnvDto,
+  type EnvFileDto,
+  type EnvFileImportResult,
   type EnvGroupDto,
   type EnvInputVar,
   type EnvVarDto,
@@ -20,7 +24,8 @@ import { HttpError } from "../../lib/errors";
 import { ulid } from "../../lib/ids";
 import { deployQueue } from "../deploy/queue";
 import { currentLive, getProject, latestDeployment } from "../projects/service";
-import { attachedGroupIds, listVars, replaceVars, type EnvScope, type PlainVar } from "./service";
+import { acceptOverwrite, createFile, importFile, listManaged, managedFile, scanFiles, unmanageFile } from "./files";
+import { attachedGroupIds, listVars, replaceVars, versionWhere, type EnvScope, type PlainVar } from "./service";
 
 const MASK = "••••••";
 
@@ -36,9 +41,6 @@ function getGroup(id: string) {
   if (!g) throw new HttpError(404, "not_found", "Environment group not found");
   return g;
 }
-
-const versionWhere = (s: EnvScope) =>
-  "projectId" in s ? eq(envVersions.projectId, s.projectId) : eq(envVersions.envGroupId, s.envGroupId);
 
 interface Snapshot {
   vars: PlainVar[];
@@ -80,12 +82,27 @@ function resolveSave(scope: EnvScope, vars: ReturnType<typeof envSaveSchema.pars
   });
 }
 
-/** Shared env endpoints for projects (/projects/:id) and groups (/env-groups/:id). */
-function scopeRoutes(app: FastifyInstance, base: string, resolve: (id: string) => { scope: EnvScope; targetType: string; targetId: string; projectId?: string }) {
+interface ScopeTarget {
+  scope: EnvScope;
+  targetType: string;
+  targetId: string;
+  projectId?: string;
+}
+
+/**
+ * Shared env endpoints for projects (/projects/:id) and groups (/env-groups/:id). For projects,
+ * `?file=server/.env` selects a managed env file instead of the main .env.
+ */
+function scopeRoutes(app: FastifyInstance, base: string, resolveTarget: (id: string, file: string) => ScopeTarget) {
+  const resolve = (req: FastifyRequest) => {
+    const { file } = req.query as { file?: unknown };
+    if (file !== undefined && typeof file !== "string") throw new HttpError(400, "validation", "Invalid file");
+    return resolveTarget((req.params as { id: string }).id, file ?? "");
+  };
   app.get<{ Params: { id: string } }>(`${base}/env`, async (req): Promise<EnvDto> => {
-    const { scope } = resolve(req.params.id);
+    const { scope } = resolve(req);
     const groups =
-      "projectId" in scope
+      "projectId" in scope && !scope.file
         ? groupRefs(attachedGroupIds(scope.projectId)).map((g) => ({ ...g, vars: listVars({ envGroupId: g.id }).map(toDto) }))
         : [];
     const versionCount = db.select({ id: envVersions.id }).from(envVersions).where(versionWhere(scope)).all().length;
@@ -93,18 +110,18 @@ function scopeRoutes(app: FastifyInstance, base: string, resolve: (id: string) =
   });
 
   app.put<{ Params: { id: string } }>(`${base}/env`, async (req) => {
-    const r = resolve(req.params.id);
+    const r = resolve(req);
     const body = envSaveSchema.parse(req.body);
     if (body.groupIds) for (const gid of body.groupIds) getGroup(gid);
     const vars = resolveSave(r.scope, body.vars);
     const { versionId, summary } = replaceVars(r.scope, vars, "projectId" in r.scope ? body.groupIds : undefined);
-    audit(req, { action: "env.update", targetType: r.targetType, targetId: r.targetId, meta: { ...summary, versionId, groups: body.groupIds } });
+    audit(req, { action: "env.update", targetType: r.targetType, targetId: r.targetId, meta: { ...summary, versionId, groups: body.groupIds, ...fileMeta(r.scope) } });
     const deploymentId = body.redeploy && r.projectId ? redeploy(req, r.projectId) : null;
     return { ok: true, versionId, summary, deploymentId };
   });
 
   app.get<{ Params: { id: string } }>(`${base}/env/versions`, async (req): Promise<EnvVersionDto[]> => {
-    const { scope } = resolve(req.params.id);
+    const { scope } = resolve(req);
     return db
       .select()
       .from(envVersions)
@@ -121,7 +138,7 @@ function scopeRoutes(app: FastifyInstance, base: string, resolve: (id: string) =
   });
 
   app.get<{ Params: { id: string; versionId: string } }>(`${base}/env/versions/:versionId`, async (req): Promise<EnvVersionDetail> => {
-    const { scope } = resolve(req.params.id);
+    const { scope } = resolve(req);
     const v = db.select().from(envVersions).where(and(eq(envVersions.id, req.params.versionId), versionWhere(scope))).get();
     if (!v) throw new HttpError(404, "not_found", "Version not found");
     const prev = db
@@ -144,17 +161,19 @@ function scopeRoutes(app: FastifyInstance, base: string, resolve: (id: string) =
   });
 
   app.post<{ Params: { id: string; versionId: string }; Body: { redeploy?: boolean } }>(`${base}/env/restore/:versionId`, async (req) => {
-    const r = resolve(req.params.id);
+    const r = resolve(req);
     const v = db.select().from(envVersions).where(and(eq(envVersions.id, req.params.versionId), versionWhere(r.scope))).get();
     if (!v) throw new HttpError(404, "not_found", "Version not found");
     const snap = readSnapshot(v.snapshotEnc);
     const existingGroups = snap.groups.filter((gid) => db.select({ id: envGroups.id }).from(envGroups).where(eq(envGroups.id, gid)).get());
     const { versionId, summary } = replaceVars(r.scope, snap.vars, "projectId" in r.scope ? existingGroups : undefined);
-    audit(req, { action: "env.restore", targetType: r.targetType, targetId: r.targetId, meta: { from: v.version, versionId, ...summary } });
+    audit(req, { action: "env.restore", targetType: r.targetType, targetId: r.targetId, meta: { from: v.version, versionId, ...summary, ...fileMeta(r.scope) } });
     const deploymentId = req.body?.redeploy && r.projectId ? redeploy(req, r.projectId) : null;
     return { ok: true, versionId, summary, deploymentId };
   });
 }
+
+const fileMeta = (s: EnvScope) => ("projectId" in s && s.file ? { file: s.file } : {});
 
 function redeploy(_req: FastifyRequest, projectId: string): string {
   const sha = currentLive(projectId)?.commitSha ?? latestDeployment(projectId)?.commitSha ?? null;
@@ -162,13 +181,53 @@ function redeploy(_req: FastifyRequest, projectId: string): string {
 }
 
 export async function envRoutes(app: FastifyInstance) {
-  scopeRoutes(app, "/projects/:id", (id) => {
+  scopeRoutes(app, "/projects/:id", (id, file) => {
     const p = getProject(id);
-    return { scope: { projectId: p.id }, targetType: "project", targetId: p.id, projectId: p.id };
+    if (file) managedFile(p.id, file);
+    return { scope: { projectId: p.id, file }, targetType: "project", targetId: p.id, projectId: p.id };
   });
   scopeRoutes(app, "/env-groups/:id", (id) => {
     const g = getGroup(id);
     return { scope: { envGroupId: g.id }, targetType: "env_group", targetId: g.id };
+  });
+
+  // ── Other env files of a project ──
+  type ById = { Params: { id: string } };
+  const fileAudit = (req: FastifyRequest, action: string, projectId: string, meta: Record<string, unknown>) =>
+    audit(req, { action, targetType: "project", targetId: projectId, meta });
+
+  /** From the database only. */
+  app.get<ById>("/projects/:id/env-files", async (req): Promise<EnvFileDto[]> => listManaged(getProject(req.params.id).id));
+  /** Asks the server: every env file the compose file names, and which managed ones were changed there. */
+  app.get<ById>("/projects/:id/env-files/scan", async (req): Promise<EnvFileDto[]> => scanFiles(getProject(req.params.id)));
+
+  app.post<ById>("/projects/:id/env-files/import", async (req): Promise<EnvFileImportResult> => {
+    const p = getProject(req.params.id);
+    const body = envFileImportSchema.parse(req.body);
+    const { versionId, ...result } = await importFile(p, body.path, body.confirmHash);
+    if (result.imported) fileAudit(req, "env_file.import", p.id, { file: body.path, count: result.count, versionId });
+    return result;
+  });
+  app.post<ById>("/projects/:id/env-files", async (req) => {
+    const p = getProject(req.params.id);
+    const { path } = envFileSchema.parse(req.body);
+    await createFile(p, path);
+    fileAudit(req, "env_file.create", p.id, { file: path });
+    return { ok: true };
+  });
+  app.post<ById>("/projects/:id/env-files/overwrite", async (req) => {
+    const p = getProject(req.params.id);
+    const { path } = envFileSchema.parse(req.body);
+    await acceptOverwrite(p, path);
+    fileAudit(req, "env_file.overwrite", p.id, { file: path });
+    return { ok: true };
+  });
+  app.delete<ById>("/projects/:id/env-files", async (req) => {
+    const p = getProject(req.params.id);
+    const { path } = envFileSchema.parse(req.query);
+    unmanageFile(p.id, path);
+    fileAudit(req, "env_file.unmanage", p.id, { file: path });
+    return { ok: true };
   });
 
   /** The only endpoint that returns a decrypted secret. Always audited. */
@@ -177,10 +236,10 @@ export async function envRoutes(app: FastifyInstance) {
     let value: string | undefined;
     if (body.versionId) {
       const v = db.select().from(envVersions).where(eq(envVersions.id, body.versionId)).get();
-      const owner = "projectId" in body.scope ? v?.projectId === body.scope.projectId : v?.envGroupId === body.scope.envGroupId;
+      const owner = "projectId" in body.scope ? v?.projectId === body.scope.projectId && v.file === (body.scope.file ?? "") : v?.envGroupId === body.scope.envGroupId;
       if (v && owner) value = readSnapshot(v.snapshotEnc).vars.find((x) => x.key === body.key)?.value;
     } else {
-      const scope: EnvScope = "projectId" in body.scope ? { projectId: getProject(body.scope.projectId).id } : { envGroupId: getGroup(body.scope.envGroupId).id };
+      const scope: EnvScope = "projectId" in body.scope ? { projectId: getProject(body.scope.projectId).id, file: body.scope.file } : { envGroupId: getGroup(body.scope.envGroupId).id };
       value = listVars(scope).find((x) => x.key === body.key)?.value;
     }
     if (value === undefined) throw new HttpError(404, "not_found", "Variable not found");
@@ -188,7 +247,7 @@ export async function envRoutes(app: FastifyInstance) {
       action: "secret.reveal",
       targetType: "projectId" in body.scope ? "project" : "env_group",
       targetId: "projectId" in body.scope ? body.scope.projectId : body.scope.envGroupId,
-      meta: { key: body.key, versionId: body.versionId },
+      meta: { key: body.key, versionId: body.versionId, ...("projectId" in body.scope ? fileMeta(body.scope) : {}) },
     });
     return { value };
   });

@@ -60,6 +60,7 @@
 | `projects` | як у ТЗ + `health_timeout_sec`, `cancel_queued_on_new_trigger` |
 | `deployments` | статус, `failed_step`, `image_tags` (service → tag), `env_version_id` (для rollback), лог у файлі |
 | `env_vars` | належить **або** проєкту, **або** групі (CHECK); усі значення зашифровані, `is_secret` лише керує маскуванням |
+| `project_env_files` | інші env-файли проєкту (з `env_file:`), якими керує панель: шлях у репозиторії + sha256 вмісту, який панель востаннє прочитала або записала. Інший вміст на сервері зупиняє деплой. `env_vars.file` і `env_versions.file` вказують на цей шлях; `""` — основний `.env` |
 | `env_groups`, `project_env_groups` | групи + порядок злиття |
 | `env_versions` | повний зашифрований снапшот на кожне збереження + незашифрований список змінених ключів |
 | `domains` | сервіс/порт/хост + статус сертифіката |

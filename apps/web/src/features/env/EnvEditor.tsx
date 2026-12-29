@@ -29,14 +29,23 @@ import {
 } from "./draft";
 import { RawEditor } from "./RawEditor";
 
-export function EnvEditor({ scope, projectSlug }: { scope: EnvScopeRef; projectSlug?: string }) {
+interface EnvEditorProps {
+  scope: EnvScopeRef;
+  projectSlug?: string;
+  /** Told whenever unsaved changes appear or go away. */
+  onDirtyChange?: (dirty: boolean) => void;
+}
+
+export function EnvEditor({ scope, projectSlug, onDirtyChange }: EnvEditorProps) {
   const { data, isPending } = useEnv(scope);
   if (isPending || !data) return <Skeleton className="h-72" />;
   // Remount the draft whenever the server state changes identity (after save/restore).
-  return <EnvDraftEditor key={JSON.stringify(data)} scope={scope} data={data} projectSlug={projectSlug} />;
+  const file = scope.kind === "project" ? (scope.file ?? "") : "";
+  return <EnvDraftEditor key={`${file}:${JSON.stringify(data)}`} scope={scope} data={data} projectSlug={projectSlug} onDirtyChange={onDirtyChange} />;
 }
 
-function EnvDraftEditor({ scope, data, projectSlug }: { scope: EnvScopeRef; data: EnvDto; projectSlug?: string }) {
+function EnvDraftEditor({ scope, data, projectSlug, onDirtyChange }: EnvEditorProps & { data: EnvDto }) {
+  const hasGroups = scope.kind === "project" && !scope.file;
   const [rows, setRows] = useState<Row[]>(() => rowsFromServer(data.vars));
   const [groupIds, setGroupIds] = useState<string[]>(() => data.groups.map((g) => g.id));
   const [mode, setMode] = useState<"table" | "raw">("table");
@@ -63,6 +72,12 @@ function EnvDraftEditor({ scope, data, projectSlug }: { scope: EnvScopeRef; data
     window.addEventListener("beforeunload", h);
     return () => window.removeEventListener("beforeunload", h);
   }, [changes]);
+
+  const dirty = changes > 0;
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
 
   const update = (u: string, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.uid === u ? { ...r, ...patch } : r)));
 
@@ -101,7 +116,7 @@ function EnvDraftEditor({ scope, data, projectSlug }: { scope: EnvScopeRef; data
 
   const doSave = (redeploy: boolean) => {
     save.mutate(
-      { vars: toSavePayload(effectiveRows), groupIds: scope.kind === "project" ? groupIds : undefined, redeploy },
+      { vars: toSavePayload(effectiveRows), groupIds: hasGroups ? groupIds : undefined, redeploy },
       {
         onSuccess: (r) => {
           setReview(null);
@@ -135,7 +150,7 @@ function EnvDraftEditor({ scope, data, projectSlug }: { scope: EnvScopeRef; data
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {scope.kind === "project" && (
+          {hasGroups && (
             <GroupPicker
               all={(allGroups.data ?? []).map((g) => ({ id: g.id, name: g.name, count: g.varCount }))}
               selected={groupIds}

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — Several env files per project
+
+- **The Environment tab shows every env file the compose file names** (`env_file:`), not only the main `.env`: which are on the server, which are missing, and which services use them. Paths built from variables (`./app/.env.${STAGE}`) are resolved.
+- **Import a file** to manage it: its values are copied from the server into the panel, encrypted, with their own table and version history. New variables are marked secret. A file that isn't on the server can be created instead. Docker Compose itself reads the values, so the panel stores what containers receive; values Compose expands (`$NAME`) are listed for confirmation first. Lines that can't be kept are refused, never dropped. Comments and line order are not kept.
+- **Deploys write managed files, rollbacks and server rebuilds restore them.** Files that were not imported are never touched.
+- **An edit made on the server is never overwritten silently.** If a managed file differs from what the panel last read or wrote, the deploy stops at the `env` step before any env file is written. In the Environment tab, choose to import the server's version or keep the panel's.
+- Secrets of managed files are masked in deploy and container logs. MCP: `list_env_vars` lists managed files (secrets masked) and `set_env_vars` takes `file`.
+- Listing files needs a Docker Compose with `config --no-env-resolution`; the panel says so when the one on the server is too old. The database migration (0009) only adds a table and columns.
+
+## Unreleased — Values with quotes, `$` and backslashes in .env
+
+- **Fix: some values reached containers changed.** A value holding both `'` and `$` (or a line break and `$`) was written in double quotes with the `$` unescaped, so Docker Compose replaced `$word` with nothing. A value ending in `\` made the whole `.env` unreadable and the deploy failed. Both are now written so Compose reads back exactly what was saved; it applies on the next deploy.
+
 ## Unreleased — Passkeys: sign in and confirm with a fingerprint
 
 - **Passkeys** (Settings → Security): Touch ID, Face ID, Windows Hello, a phone or a security key. Adding or removing one needs "Confirm it's you" first; each can be renamed and shows when it was last used.
