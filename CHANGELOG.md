@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — Values with quotes, `$` and backslashes in .env
+
+- **Fix: some values reached containers changed.** A value holding both `'` and `$` (or a line break and `$`) was written in double quotes with the `$` unescaped, so Docker Compose replaced `$word` with nothing. A value ending in `\` made the whole `.env` unreadable and the deploy failed. Both are now written so Compose reads back exactly what was saved; it applies on the next deploy.
+
 ## Unreleased — Environment editor: edit and copy hidden values
 
 - **Clicking a hidden value no longer empties it.** The editor loads the current value first and opens the field with it, so it can be checked and corrected in place; leaving it unchanged changes nothing.

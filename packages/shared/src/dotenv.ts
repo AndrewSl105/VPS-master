@@ -100,12 +100,16 @@ function findClosingQuote(s: string): number {
   return -1;
 }
 
-/** Quote a value so docker compose reads it back literally. */
+/**
+ * Quote a value so docker compose reads it back literally. Compose expands $VAR in unquoted and
+ * double-quoted values, and lets a trailing backslash escape a closing single quote.
+ */
 export function quoteDotenvValue(value: string): string {
   if (/^[A-Za-z0-9_\-.:/@+,=%]*$/.test(value)) return value;
-  // Single quotes: literal, no interpolation. Not usable with ' or newlines.
-  if (!value.includes("'") && !/[\n\r]/.test(value)) return `'${value}'`;
-  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r")}"`;
+  // Single quotes: literal, no interpolation. Not usable with ', newlines or a trailing backslash.
+  if (!/['\n\r]/.test(value) && !value.endsWith("\\")) return `'${value}'`;
+  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/\n/g, "\\n").replace(/\r/g, "\\r");
+  return `"${escaped}"`;
 }
 
 export function serializeDotenv(entries: { key: string; value: string }[]): string {
