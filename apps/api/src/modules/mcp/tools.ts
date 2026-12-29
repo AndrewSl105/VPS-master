@@ -19,6 +19,7 @@ import { deployQueue } from "../deploy/queue";
 import { containerDto, domainServiceKeys, secretValuesFor } from "../docker/routes";
 import { exposureWarnings } from "../docker/exposure";
 import { addDomain, checkHostname, composeServices, listDomains, removeDomain, syncProxy, updateDomain, type Actor } from "../domains/service";
+import { managedFile, managedFiles } from "../env/files";
 import { listVars, replaceVars, attachedGroupIds } from "../env/service";
 import { hostSamplers } from "../host/sampler";
 import { openAlerts } from "../metrics/store";
@@ -398,7 +399,7 @@ export const TOOLS: Tool[] = [
   tool({
     name: "list_env_vars",
     title: "List environment variables",
-    description: "Variable names of a project (and attached groups) with secret flags. Secret values are never returned.",
+    description: "Variable names of a project (its main .env, attached groups, and the other env files the panel manages) with secret flags. Secret values are never returned.",
     scope: "read",
     input: z.object({ project: projectArg }),
     annotations: { readOnlyHint: true },
@@ -408,6 +409,7 @@ export const TOOLS: Tool[] = [
       return {
         project: listVars({ projectId: p.id }).map(show),
         groups: attachedGroupIds(p.id).map((gid) => ({ groupId: gid, vars: listVars({ envGroupId: gid }).map(show) })),
+        files: managedFiles(p.id).map((f) => ({ file: f.path, vars: listVars({ projectId: p.id, file: f.path }).map(show) })),
       };
     },
   }),
@@ -713,16 +715,19 @@ export const TOOLS: Tool[] = [
         .max(200)
         .default([]),
       remove: z.array(z.string().regex(ENV_KEY_RE)).max(200).default([]),
+      file: z.string().max(500).optional().describe("A managed env file from list_env_vars, e.g. server/.env. Default: the main .env"),
       redeploy: z.boolean().default(false),
     }),
     annotations: { destructiveHint: true },
-    run: async ({ project, set, remove, redeploy }, ctx) => {
+    run: async ({ project, set, remove, file, redeploy }, ctx) => {
       const p = findProject(project);
-      const current = new Map(listVars({ projectId: p.id }).map((v) => [v.key, { key: v.key, value: v.value, isSecret: v.isSecret }]));
+      if (file) managedFile(p.id, file);
+      const scope = { projectId: p.id, file };
+      const current = new Map(listVars(scope).map((v) => [v.key, { key: v.key, value: v.value, isSecret: v.isSecret }]));
       for (const k of remove) current.delete(k);
       for (const v of set) current.set(v.key, { key: v.key, value: v.value, isSecret: v.isSecret ?? current.get(v.key)?.isSecret ?? looksSecret(v.key) });
-      const { versionId, summary } = replaceVars({ projectId: p.id }, [...current.values()]);
-      mcpAudit(ctx, "env.update", "project", p.id, { ...summary, versionId });
+      const { versionId, summary } = replaceVars(scope, [...current.values()]);
+      mcpAudit(ctx, "env.update", "project", p.id, { ...summary, versionId, ...(file ? { file } : {}) });
       let deploymentId: string | null = null;
       if (redeploy) {
         const sha = currentLive(p.id)?.commitSha ?? latestDeployment(p.id)?.commitSha ?? null;

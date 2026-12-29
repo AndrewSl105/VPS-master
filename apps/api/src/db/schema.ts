@@ -195,17 +195,31 @@ export const projectEnvGroups = sqliteTable("project_env_groups", {
   position: integer("position").notNull().default(0),
 }, (t) => [primaryKey({ columns: [t.projectId, t.envGroupId] })]);
 
-/** Belongs to exactly one of: project or env group. */
+/**
+ * Env files of a project besides the main .env (e.g. server/.env) that the panel writes on deploy.
+ * A file without a row here is never touched.
+ */
+export const projectEnvFiles = sqliteTable("project_env_files", {
+  id: id(),
+  projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  path: text("path").notNull(), // relative to the repository root
+  /** sha256 of the content last imported or written; a different file on the server stops the deploy. Null = not on the server yet. */
+  contentHash: text("content_hash"),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex("project_env_files_path_uq").on(t.projectId, t.path)]);
+
+/** Belongs to exactly one of: project or env group. `file` = "" for the main .env (and groups), else projectEnvFiles.path. */
 export const envVars = sqliteTable("env_vars", {
   id: id(),
   projectId: text("project_id").references(() => projects.id, { onDelete: "cascade" }),
   envGroupId: text("env_group_id").references(() => envGroups.id, { onDelete: "cascade" }),
+  file: text("file").notNull().default(""),
   key: text("key").notNull(), // ^[A-Za-z_][A-Za-z0-9_]*$
   valueEnc: text("value_enc").notNull(), // all values encrypted, secret or not
   isSecret: integer("is_secret", { mode: "boolean" }).notNull().default(true),
   updatedAt: updatedAt(),
 }, (t) => [
-  uniqueIndex("env_vars_project_key_uq").on(t.projectId, t.key),
+  uniqueIndex("env_vars_project_key_uq").on(t.projectId, t.file, t.key),
   uniqueIndex("env_vars_group_key_uq").on(t.envGroupId, t.key),
   check("env_vars_owner_ck", sql`(${t.projectId} IS NULL) != (${t.envGroupId} IS NULL)`),
 ]);
@@ -215,14 +229,15 @@ export const envVersions = sqliteTable("env_versions", {
   id: id(),
   projectId: text("project_id").references(() => projects.id, { onDelete: "cascade" }),
   envGroupId: text("env_group_id").references(() => envGroups.id, { onDelete: "cascade" }),
-  version: integer("version").notNull(), // 1,2,3… per scope
+  file: text("file").notNull().default(""),
+  version: integer("version").notNull(), // 1,2,3… per scope and file
   // encrypted JSON: { vars: {key, value, isSecret}[], groups: string[] } — groups only for project scope
   snapshotEnc: text("snapshot_enc").notNull(),
   // non-secret summary for the history list: { added: string[], changed: string[], removed: string[] }
   changeSummary: text("change_summary", { mode: "json" }).$type<{ added: string[]; changed: string[]; removed: string[] }>(),
   createdAt: createdAt(),
 }, (t) => [
-  uniqueIndex("env_versions_project_uq").on(t.projectId, t.version),
+  uniqueIndex("env_versions_project_uq").on(t.projectId, t.file, t.version),
   uniqueIndex("env_versions_group_uq").on(t.envGroupId, t.version),
 ]);
 

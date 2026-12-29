@@ -1,6 +1,6 @@
 import path from "node:path";
 import { eq } from "drizzle-orm";
-import { serializeDotenv, type DeployStep } from "@panel/shared";
+import type { DeployStep } from "@panel/shared";
 import { db } from "../../db/client";
 import { deployments, domains, projects } from "../../db/schema";
 import { ensureProjectProxyNetwork, projectProxyNetwork, proxyAlias } from "../domains/caddy";
@@ -9,11 +9,12 @@ import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, containerLogTail, dockerO
 import { ensureDir, gitCacheDir, panelProjectPaths, projectPaths } from "../../lib/paths";
 import { nodes } from "../../nodes/registry";
 import { latestVersionId, resolveEnv } from "../env/service";
-import { checkout, commitInfo, ensureBareRepo, ensureRepo, fetchRef, gitAuth, hasCommit, revParse, shortSha } from "../git/git";
+import { checkout, commitInfo, ensureBareRepo, ensureRepo, fetchRef, fileExistsAt, gitAuth, hasCommit, revParse, shortSha } from "../git/git";
 import { getSetting } from "../settings/service";
 import { buildSlots } from "./build-slots";
 import { syncTree } from "./sync";
 import { compose, composeConfig, composeLocation, writeOverride, type ComposeService } from "./compose";
+import { writeProjectEnv, type EnvSnapshot } from "./env-files";
 import { DeployLog } from "./log";
 import { captureProjectLogs, saveReplaced, type PreviousLogSnapshot } from "./previous-logs";
 import { imageFingerprint, reusableRef } from "./reuse";
@@ -28,11 +29,6 @@ class StepError extends Error {
   ) {
     super(cause instanceof Error ? cause.message : String(cause));
   }
-}
-
-interface ResolvedSnapshot {
-  vars: Record<string, string>;
-  secretKeys: string[];
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -142,24 +138,29 @@ export async function runDeployment(deploymentId: string, signal: AbortSignal): 
       if (!(await node.fs.exists(loc.composeFile))) {
         throw new Error(`Compose file not found: ${path.posix.join(project.rootDir, project.composePath)}`);
       }
-      let snap: ResolvedSnapshot;
+      let snap: EnvSnapshot;
       // rollback and restore bring back the exact env of the target deployment.
       if (dep.mode === "rollback" || dep.mode === "restore") {
         if (!target?.envResolvedEnc) throw new Error("Env snapshot of the target deployment is missing");
-        snap = JSON.parse(decrypt(target.envResolvedEnc)) as ResolvedSnapshot;
+        snap = JSON.parse(decrypt(target.envResolvedEnc)) as EnvSnapshot;
         log.info(`Restoring env snapshot from ${shortSha(target.commitSha ?? "")}`);
       } else {
         const r = resolveEnv(project.id);
         snap = { vars: r.vars, secretKeys: r.secretKeys };
       }
-      log.addSecrets(snap.secretKeys.map((k) => snap.vars[k] ?? ""));
-      const entries = Object.entries(snap.vars).map(([key, value]) => ({ key, value }));
-      await node.fs.writeFile(loc.envFile, serializeDotenv(entries), 0o600);
+      const written = await writeProjectEnv({
+        fs: node.fs,
+        repo: loc.repo,
+        envFile: loc.envFile,
+        projectId: project.id,
+        snapshot: snap,
+        isTracked: (file) => fileExistsAt(gitDir, sha, file),
+        log,
+      });
       update(dep.id, {
-        envResolvedEnc: encrypt(JSON.stringify(snap)),
+        envResolvedEnc: encrypt(JSON.stringify(written)),
         envVersionId: dep.mode === "rollback" || dep.mode === "restore" ? (target?.envVersionId ?? null) : latestVersionId(project.id),
       });
-      log.info(`Wrote ${entries.length} variable(s) to ${path.posix.join(project.rootDir, ".env")} (values hidden)`);
 
       const svcs = await composeConfig(project);
       const names = Object.keys(svcs);

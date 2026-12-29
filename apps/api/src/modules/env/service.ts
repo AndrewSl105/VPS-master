@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, isNull, max } from "drizzle-orm";
 import type { EnvInputVar } from "@panel/shared";
 import { db } from "../../db/client";
-import { envGroups, envVars, envVersions, projectEnvGroups } from "../../db/schema";
+import { envGroups, envVars, envVersions, projectEnvFiles, projectEnvGroups } from "../../db/schema";
 import { decrypt, encrypt } from "../../lib/crypto";
 import { ulid } from "../../lib/ids";
 import { MIN_SECRET_MASK_LEN } from "../deploy/log";
@@ -12,12 +12,18 @@ export interface PlainVar {
   isSecret: boolean;
 }
 
-export type EnvScope = { projectId: string } | { envGroupId: string };
+/** `file`: a managed env file of the project; absent or "" = the main .env. */
+export type EnvScope = { projectId: string; file?: string } | { envGroupId: string };
 
 const scopeWhere = (s: EnvScope) =>
   "projectId" in s
-    ? and(eq(envVars.projectId, s.projectId), isNull(envVars.envGroupId))
+    ? and(eq(envVars.projectId, s.projectId), eq(envVars.file, s.file ?? ""), isNull(envVars.envGroupId))
     : and(eq(envVars.envGroupId, s.envGroupId), isNull(envVars.projectId));
+
+export const versionWhere = (s: EnvScope) =>
+  "projectId" in s
+    ? and(eq(envVersions.projectId, s.projectId), eq(envVersions.file, s.file ?? ""))
+    : eq(envVersions.envGroupId, s.envGroupId);
 
 export function listVars(scope: EnvScope): (PlainVar & { updatedAt: Date })[] {
   return db
@@ -64,7 +70,9 @@ export function replaceVars(scope: EnvScope, vars: EnvInputVar[], groupIds?: str
     const before = listVars(scope);
     const summary = diffVars(before, vars);
     const isProject = "projectId" in scope;
-    const prevGroups = isProject ? attachedGroupIds(scope.projectId) : [];
+    const file = isProject ? (scope.file ?? "") : "";
+    if (file) groupIds = undefined; // groups belong to the main .env
+    const prevGroups = isProject && !file ? attachedGroupIds(scope.projectId) : [];
     const groupsChanged = isProject && groupIds !== undefined && groupIds.join(",") !== prevGroups.join(",");
 
     if (!summary.added.length && !summary.changed.length && !summary.removed.length && !groupsChanged) {
@@ -82,6 +90,7 @@ export function replaceVars(scope: EnvScope, vars: EnvInputVar[], groupIds?: str
           id: ulid(),
           projectId: isProject ? scope.projectId : null,
           envGroupId: isProject ? null : scope.envGroupId,
+          file,
           key: v.key,
           valueEnc: encrypt(v.value),
           isSecret: v.isSecret,
@@ -105,14 +114,14 @@ export function replaceVars(scope: EnvScope, vars: EnvInputVar[], groupIds?: str
 
 function recordVersion(scope: EnvScope, vars: PlainVar[], groups: string[], summary: ChangeSummary): string {
   const isProject = "projectId" in scope;
-  const where = isProject ? eq(envVersions.projectId, scope.projectId) : eq(envVersions.envGroupId, scope.envGroupId);
-  const last = db.select({ v: max(envVersions.version) }).from(envVersions).where(where).get()?.v ?? 0;
+  const last = db.select({ v: max(envVersions.version) }).from(envVersions).where(versionWhere(scope)).get()?.v ?? 0;
   const id = ulid();
   db.insert(envVersions)
     .values({
       id,
       projectId: isProject ? scope.projectId : null,
       envGroupId: isProject ? null : scope.envGroupId,
+      file: isProject ? (scope.file ?? "") : "",
       version: last + 1,
       snapshotEnc: encrypt(JSON.stringify({ vars, groups })),
       changeSummary: summary,
@@ -126,7 +135,7 @@ export function latestVersionId(projectId: string): string | null {
     db
       .select({ id: envVersions.id })
       .from(envVersions)
-      .where(eq(envVersions.projectId, projectId))
+      .where(versionWhere({ projectId }))
       .orderBy(desc(envVersions.version))
       .get()?.id ?? null
   );
@@ -135,11 +144,22 @@ export function latestVersionId(projectId: string): string | null {
 export interface ResolvedEnv {
   vars: Record<string, string>;
   secretKeys: string[];
-  /** Values that must be masked in logs. */
+  /** Values that must be masked in logs, those of the managed env files included. */
   secrets: string[];
 }
 
-/** Groups (in attach order) then project vars; project wins on conflicts. */
+/** Values of every managed env file, by path. Never merged into the main .env. */
+export function resolveEnvFiles(projectId: string): Record<string, { vars: Record<string, string>; secretKeys: string[] }> {
+  const rows = db.select({ path: projectEnvFiles.path }).from(projectEnvFiles).where(eq(projectEnvFiles.projectId, projectId)).all();
+  return Object.fromEntries(
+    rows.map(({ path }) => {
+      const list = listVars({ projectId, file: path });
+      return [path, { vars: Object.fromEntries(list.map((v) => [v.key, v.value])), secretKeys: list.filter((v) => v.isSecret).map((v) => v.key) }];
+    }),
+  );
+}
+
+/** Main .env: groups (in attach order) then project vars; project wins on conflicts. */
 export function resolveEnv(projectId: string): ResolvedEnv {
   const vars: Record<string, string> = {};
   const secretKeys = new Set<string>();
@@ -153,5 +173,9 @@ export function resolveEnv(projectId: string): ResolvedEnv {
   for (const gid of attachedGroupIds(projectId)) apply(listVars({ envGroupId: gid }));
   apply(listVars({ projectId }));
   const keys = [...secretKeys];
-  return { vars, secretKeys: keys, secrets: keys.map((k) => vars[k]!).filter((v) => v.length >= MIN_SECRET_MASK_LEN) };
+  const secrets = [
+    ...keys.map((k) => vars[k]!),
+    ...Object.values(resolveEnvFiles(projectId)).flatMap((f) => f.secretKeys.map((k) => f.vars[k]!)),
+  ];
+  return { vars, secretKeys: keys, secrets: [...new Set(secrets)].filter((v) => v.length >= MIN_SECRET_MASK_LEN) };
 }

@@ -43,7 +43,7 @@ export async function composeArgs(p: ComposeProjectRef, withOverride = true): Pr
  * Compose must never see the panel's own environment (shell env beats .env in compose precedence).
  * Transports always run commands with a clean env; these are the only extra variables.
  */
-const COMPOSE_ENV = { DOCKER_CLI_HINTS: "false", COMPOSE_ANSI: "never" };
+export const COMPOSE_ENV = { DOCKER_CLI_HINTS: "false", COMPOSE_ANSI: "never" };
 
 function failIfNonZero(args: string[], res: RunResult): RunResult {
   if (res.code === 0) return res;

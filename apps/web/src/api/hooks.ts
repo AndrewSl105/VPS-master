@@ -29,6 +29,8 @@ import {
   type CreateProjectInput,
   type DeploymentDto,
   type EnvDto,
+  type EnvFileDto,
+  type EnvFileImportResult,
   type EnvGroupDto,
   type EnvInputVar,
   type EnvSaveInput,
@@ -273,21 +275,24 @@ export function useGithubRepos(enabled: boolean) {
 
 // ───────────── Environment ─────────────
 
-export type EnvScopeRef = { kind: "project"; id: string } | { kind: "group"; id: string };
-const scopeBase = (s: EnvScopeRef) => (s.kind === "project" ? `/projects/${s.id}` : `/env-groups/${s.id}`);
+/** `file`: a managed env file of the project; absent = the main .env. */
+export type EnvScopeRef = { kind: "project"; id: string; file?: string } | { kind: "group"; id: string };
+const scopeFile = (s: EnvScopeRef) => (s.kind === "project" ? (s.file ?? "") : "");
+const envUrl = (s: EnvScopeRef, rest = "") =>
+  `${s.kind === "project" ? `/projects/${s.id}` : `/env-groups/${s.id}`}/env${rest}${scopeFile(s) ? `?file=${encodeURIComponent(scopeFile(s))}` : ""}`;
 
 export function useEnv(scope: EnvScopeRef) {
-  return useQuery({ queryKey: ["env", scope.id], queryFn: () => api<EnvDto>(`${scopeBase(scope)}/env`) });
+  return useQuery({ queryKey: ["env", scope.id, scopeFile(scope)], queryFn: () => api<EnvDto>(envUrl(scope)) });
 }
 
 export function useEnvVersions(scope: EnvScopeRef) {
-  return useQuery({ queryKey: ["env-versions", scope.id], queryFn: () => api<EnvVersionDto[]>(`${scopeBase(scope)}/env/versions`) });
+  return useQuery({ queryKey: ["env-versions", scope.id, scopeFile(scope)], queryFn: () => api<EnvVersionDto[]>(envUrl(scope, "/versions")) });
 }
 
 export function useEnvVersion(scope: EnvScopeRef, versionId: string | null) {
   return useQuery({
-    queryKey: ["env-version", scope.id, versionId],
-    queryFn: () => api<EnvVersionDetail>(`${scopeBase(scope)}/env/versions/${versionId}`),
+    queryKey: ["env-version", scope.id, scopeFile(scope), versionId],
+    queryFn: () => api<EnvVersionDetail>(envUrl(scope, `/versions/${versionId}`)),
     enabled: !!versionId,
   });
 }
@@ -302,13 +307,45 @@ function useEnvInvalidate(scope: EnvScopeRef) {
     void qc.invalidateQueries({ queryKey: ["env"] });
     void qc.invalidateQueries({ queryKey: ["env-versions", scope.id] });
     void qc.invalidateQueries({ queryKey: ["env-groups"] });
+    void qc.invalidateQueries({ queryKey: ["env-files", scope.id] });
+  };
+}
+
+/** Managed env files, from the panel's database. */
+export function useEnvFiles(projectId: string) {
+  return useQuery({ queryKey: ["env-files", projectId], queryFn: () => api<EnvFileDto[]>(`/projects/${projectId}/env-files`) });
+}
+
+/** Every env file the compose file names; asks the server, so it can be slow or fail. */
+export function useEnvFilesScan(projectId: string) {
+  return useQuery<EnvFileDto[], ApiError>({
+    queryKey: ["env-files", projectId, "scan"],
+    queryFn: () => api<EnvFileDto[]>(`/projects/${projectId}/env-files/scan`),
+    retry: false,
+  });
+}
+
+export function useEnvFileActions(projectId: string) {
+  const inv = useEnvInvalidate({ kind: "project", id: projectId });
+  const base = `/projects/${projectId}/env-files`;
+  return {
+    importFile: useMutation<EnvFileImportResult, ApiError, { path: string; confirmHash?: string }>({
+      mutationFn: (body) => api<EnvFileImportResult>(`${base}/import`, { method: "POST", body }),
+      onSuccess: inv,
+    }),
+    create: useMutation<unknown, ApiError, string>({ mutationFn: (path) => api(base, { method: "POST", body: { path } }), onSuccess: inv }),
+    overwrite: useMutation<unknown, ApiError, string>({ mutationFn: (path) => api(`${base}/overwrite`, { method: "POST", body: { path } }), onSuccess: inv }),
+    unmanage: useMutation<unknown, ApiError, string>({
+      mutationFn: (path) => api(`${base}?path=${encodeURIComponent(path)}`, { method: "DELETE" }),
+      onSuccess: inv,
+    }),
   };
 }
 
 export function useSaveEnvScope(scope: EnvScopeRef) {
   const inv = useEnvInvalidate(scope);
   return useMutation<EnvSaveResult, ApiError, EnvSaveInput>({
-    mutationFn: (body) => api<EnvSaveResult>(`${scopeBase(scope)}/env`, { method: "PUT", body }),
+    mutationFn: (body) => api<EnvSaveResult>(envUrl(scope), { method: "PUT", body }),
     onSuccess: inv,
   });
 }
@@ -317,7 +354,7 @@ export function useRestoreEnv(scope: EnvScopeRef) {
   const inv = useEnvInvalidate(scope);
   return useMutation<EnvSaveResult, ApiError, { versionId: string; redeploy?: boolean }>({
     mutationFn: ({ versionId, redeploy }) =>
-      api<EnvSaveResult>(`${scopeBase(scope)}/env/restore/${versionId}`, { method: "POST", body: { redeploy: !!redeploy } }),
+      api<EnvSaveResult>(envUrl(scope, `/restore/${versionId}`), { method: "POST", body: { redeploy: !!redeploy } }),
     onSuccess: inv,
   });
 }
@@ -325,7 +362,7 @@ export function useRestoreEnv(scope: EnvScopeRef) {
 export function revealEnv(scope: EnvScopeRef, key: string, versionId?: string) {
   return api<{ value: string }>("/env/reveal", {
     method: "POST",
-    body: { scope: scope.kind === "project" ? { projectId: scope.id } : { envGroupId: scope.id }, key, versionId },
+    body: { scope: scope.kind === "project" ? { projectId: scope.id, file: scope.file } : { envGroupId: scope.id }, key, versionId },
   }).then((r) => r.value);
 }
 

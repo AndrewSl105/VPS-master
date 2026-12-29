@@ -63,6 +63,10 @@ A service whose built image is identical to the running one keeps its current ta
 changed services (new image, env or compose config) are recreated. Base images (`FROM …`) are re-pulled only on
 **Redeploy**; a regular deploy uses the cached ones.
 Rollback reuses the snapshot images and the exact env of that deploy, without rebuilding.
+
+Other env files the compose file names (`env_file: ./server/.env`) can be imported on the project's Environment tab.
+From then on the panel writes them on each deploy, mode 600. Files that were not imported are never touched. If an
+imported file was edited on the server, the deploy stops until you import it again or keep the panel's version.
 Push-to-deploy: Project → Settings → Auto-deploy (GitHub webhook, `X-Hub-Signature-256` verified).
 
 ## Servers
