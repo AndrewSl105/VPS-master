@@ -15,6 +15,7 @@ import { generateDeployKey } from "../git/git";
 import { hostSamplers } from "../host/sampler";
 import { installAgentOverSsh } from "./agent-ops";
 import { restoreProjects } from "./reprovision";
+import { sameMachineAs, sameMachineMessage } from "./same-machine";
 import { deleteSetupLog, SetupLogWriter } from "./setup-log";
 import { NODE_CADDY_ADMIN_DIR, NODE_CADDYFILE, NODE_STACK_PROJECT, nodeBootstrapScript, nodeDirs, nodeStackCompose } from "./stack";
 
@@ -269,6 +270,9 @@ export class OnboardingJob {
             "Reinstalled server? Accept the new key in the server's settings, or check for a man-in-the-middle.",
         );
       }
+      // Same host key as another record: the same machine added twice (one Caddy, one /var/lib/panel-node).
+      const twin = sameMachineAs({ id: row.id, hostKeyFingerprint: key.fingerprint });
+      if (twin.length) throw new StepFailure(sameMachineMessage(twin));
       if (!row.hostKeyFingerprint) {
         this.state.hostKey = key;
         this.state.status = "awaiting_confirmation";
@@ -447,6 +451,8 @@ export class OnboardingJob {
         this.line(ipv4 ? `The server's interface has ${ipv4}; using the address you entered, ${entered}` : `Using the address you entered, ${entered}`);
         ipv4 = entered;
       }
+      const twin = sameMachineAs({ id: row.id, publicIpv4: ipv4, publicIpv6: ipv6 });
+      if (twin.length) throw new StepFailure(sameMachineMessage(twin));
       this.setRow({ publicIpv4: ipv4, publicIpv6: ipv6 });
       this.line(`Public IPv4: ${ipv4 ?? "none"}, IPv6: ${ipv6 ?? "none"} (editable in the server's settings)`);
     },

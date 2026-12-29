@@ -8,6 +8,7 @@ import { domains, projects } from "../../db/schema";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL, dockerOf, SYSTEM_LABEL } from "../../lib/docker";
 import { CADDY_SOCKET } from "../../nodes/local";
 import { LOCAL_SERVER_ID, nodes } from "../../nodes/registry";
+import { isSameMachine } from "../servers/same-machine";
 
 /**
  * Two different socket paths, never to be mixed up:
@@ -237,6 +238,43 @@ export function buildCaddyConfig(serverId: string = LOCAL_SERVER_ID) {
   });
 }
 
+/** Pure: the hostnames a Caddy JSON config routes (every `match.host` of every HTTP server). */
+export function routedHostnames(config: unknown): string[] {
+  const out = new Set<string>();
+  const httpServers = (config as { apps?: { http?: { servers?: Record<string, { routes?: unknown[] }> } } } | null)?.apps?.http?.servers ?? {};
+  for (const srv of Object.values(httpServers)) {
+    for (const route of srv?.routes ?? []) {
+      for (const m of (route as { match?: { host?: unknown }[] })?.match ?? []) {
+        if (Array.isArray(m?.host)) for (const h of m.host) if (typeof h === "string") out.add(h.toLowerCase());
+      }
+    }
+  }
+  return [...out];
+}
+
+/**
+ * Hostnames this node's Caddy routes now that belong to projects of ANOTHER server record on the same
+ * machine. Such a Caddy is shared by two records: pushing this record's config would drop the other's
+ * routes (an SSH record and an agent record of one VPS once wiped every domain this way).
+ */
+export function foreignRoutesOnSharedCaddy(serverId: string, routed: string[]): { hostname: string; server: string }[] {
+  if (!routed.length) return [];
+  const me = nodes.server(serverId);
+  const owners = db
+    .select({ hostname: domains.hostname, serverId: projects.serverId })
+    .from(domains)
+    .innerJoin(projects, eq(projects.id, domains.projectId))
+    .where(inArray(domains.hostname, routed))
+    .all()
+    .filter((r) => r.serverId !== serverId);
+  const out: { hostname: string; server: string }[] = [];
+  for (const o of owners) {
+    const other = nodes.server(o.serverId);
+    if (isSameMachine(me, other)) out.push({ hostname: o.hostname, server: other.name });
+  }
+  return out;
+}
+
 /** Per node: the config text Caddy reported after our last push. */
 const lastPushed = new Map<string, string>();
 
@@ -251,10 +289,27 @@ export async function syncCaddy(serverId: string, log?: FastifyBaseLogger, force
   const desired = buildCaddyConfig(serverId);
   const desiredText = JSON.stringify(desired);
   try {
+    const cur = await admin(serverId, "GET", "/config/");
     if (!force) {
-      const cur = await admin(serverId, "GET", "/config/");
       const last = lastPushed.get(serverId);
       if (cur.status === 200 && last === desiredText && cur.text.trim() === last) return null;
+    }
+    if (cur.status === 200) {
+      let running: unknown = null;
+      try {
+        running = JSON.parse(cur.text);
+      } catch {
+        // Unreadable config: nothing to protect, push ours.
+      }
+      const foreign = foreignRoutesOnSharedCaddy(serverId, routedHostnames(running));
+      if (foreign.length) {
+        const servers = [...new Set(foreign.map((f) => `"${f.server}"`))].join(", ");
+        const msg =
+          `Not updating Caddy: it also serves ${foreign.map((f) => f.hostname).join(", ")} of ${servers}, the same machine added twice. ` +
+          `Remove the duplicate server record with "Only detach".`;
+        log?.error({ serverId, foreign }, msg);
+        return msg;
+      }
     }
     const res = await admin(serverId, "POST", "/load", desired);
     if (res.status >= 300) {

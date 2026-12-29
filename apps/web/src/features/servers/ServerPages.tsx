@@ -1177,6 +1177,7 @@ function ServerDangerZone({ server }: { server: ServerDto }) {
   const [removeVolumes, setRemoveVolumes] = useState(false);
   const [typed, setTyped] = useState("");
   const sudo = useSudoRetry(`Removing ${server.name}.`);
+  const twins = server.sameMachineAs ?? [];
   if (server.transport === "local") return null;
 
   const remove = () =>
@@ -1222,20 +1223,37 @@ function ServerDangerZone({ server }: { server: ServerDto }) {
         }
       >
         <div className="flex flex-col gap-3 text-sm">
+          {twins.length > 0 && (
+            <p role="alert" className="rounded border border-[var(--danger)] p-3 text-[13px]">
+              This machine is also in the panel as <span className="font-medium">{twins.join(", ")}</span>. Both use the same Caddy and{" "}
+              <span className="font-mono">/var/lib/panel-node</span>, so only “Only detach” is possible: “Stop and delete” would take their domains and
+              projects down too.
+            </p>
+          )}
           {(
             [
               ["detach", "Only detach", "Everything on the server keeps running. The panel's SSH key is removed from it."],
               ["purge", "Stop and delete", `Stops the node stack (Caddy) and deletes ${"/var/lib/panel-node"}. Other containers are not touched.`],
             ] as const
-          ).map(([k, title, desc]) => (
-            <label key={k} className="flex cursor-pointer gap-2.5">
-              <input type="radio" name="mode" checked={mode === k} onChange={() => setMode(k)} className="mt-1 accent-[var(--fg)]" />
-              <span>
-                <span className="font-medium">{title}</span>
-                <span className="block text-[13px] text-muted">{desc}</span>
-              </span>
-            </label>
-          ))}
+          ).map(([k, title, desc]) => {
+            const blocked = k === "purge" && twins.length > 0;
+            return (
+              <label key={k} className={`flex gap-2.5 ${blocked ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
+                <input
+                  type="radio"
+                  name="mode"
+                  checked={mode === k}
+                  disabled={blocked}
+                  onChange={() => setMode(k)}
+                  className="mt-1 accent-[var(--fg)]"
+                />
+                <span>
+                  <span className="font-medium">{title}</span>
+                  <span className="block text-[13px] text-muted">{desc}</span>
+                </span>
+              </label>
+            );
+          })}
           {mode === "purge" && (
             <label className="ml-6 flex items-center gap-3">
               <Switch checked={removeVolumes} onChange={setRemoveVolumes} label="Also delete volumes" /> Also delete the stack's volumes (Caddy certificates)
