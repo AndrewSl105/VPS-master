@@ -10,7 +10,7 @@ import { db, runMigrations } from "../src/db/client";
 import { auditLog, envVars, envVersions, projectEnvFiles, projects } from "../src/db/schema";
 import { composeLocation } from "../src/modules/deploy/compose";
 import { writeProjectEnv, type EnvSnapshot } from "../src/modules/deploy/env-files";
-import { contentHash, safeComposeError } from "../src/modules/env/files";
+import { contentHash, envFilesOf, safeComposeError } from "../src/modules/env/files";
 import { envRoutes } from "../src/modules/env/routes";
 import { listVars, replaceVars, resolveEnv } from "../src/modules/env/service";
 import { nodes } from "../src/nodes/registry";
@@ -97,7 +97,7 @@ beforeEach(() => {
   put("docker-compose.yml", COMPOSE);
   put(".env", "STAGE=live\nROOT=from-root\n");
   put("app/base.env", "FIRST=one\n");
-  put("app/.env.live", "# comment\nA=1\nREF=${FIRST}-${ROOT}\nCUT=abc$nope\nQ=\"it's\"\nLIT='a$b'\nMULTI=\"l1\nl2\"\n");
+  put("app/.env.live", "# comment\nA=1\nREF=${FIRST}-${ROOT}\nCUT=abc$nope\nQ=\"it's\"\nLIT='a$b'\nMULTI=\"l1\nl2\"\nPEM='-----BEGIN-----\nx$y=\n-----END-----'\n");
   put("unmanaged.env", "KEEP=me # exactly\n");
 });
 
@@ -120,6 +120,7 @@ describe.skipIf(!hasCompose)("with docker compose", () => {
     fs.writeFileSync(path.join(repo, "../outside.env"), "");
     const before = containerEnv("web");
     expect(before).toMatchObject({ REF: "one-from-root", CUT: "abc", MULTI: "l1\nl2" });
+    expect(before.PEM).toBe("-----BEGIN-----\nx$$y=\n-----END-----"); // config prints $ as $$
 
     const ask = await call<EnvFileImportResult>("POST", "/env-files/import", { path: "app/.env.live" });
     expect(ask.body.imported).toBe(false);
@@ -192,6 +193,24 @@ describe.skipIf(!hasCompose)("with docker compose", () => {
     put(".env", "");
     const r = await call("GET", "/env-files/scan");
     expect(r.body.error?.message).toMatch(/needs STAGE, which is not set/);
+  });
+});
+
+describe("env files of a compose config", () => {
+  it("accepts entries as objects, plain paths and a single string", () => {
+    const loc = { repo: "/r", projectDir: "/r/deploy", envFile: "/r/deploy/.env" };
+    const doc = {
+      services: {
+        a: { env_file: ["/r/deploy/.env", "/r/x.env", { path: "/r/opt.env", required: false }] },
+        b: { env_file: "./y.env" },
+        c: { env_file: null },
+      },
+    };
+    expect(envFilesOf(doc, loc).map((f) => [f.path, f.required, f.services, f.preceding])).toEqual([
+      ["deploy/y.env", true, ["b"], [[]]],
+      ["opt.env", false, ["a"], [["/r/deploy/.env", "/r/x.env"]]],
+      ["x.env", true, ["a"], [["/r/deploy/.env"]]],
+    ]);
   });
 });
 

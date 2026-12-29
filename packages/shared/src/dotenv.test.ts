@@ -14,6 +14,20 @@ const VALUES = [
 ];
 const entries = VALUES.map((value, i) => ({ key: `V${i}`, value }));
 
+describe("parseDotenv", () => {
+  it("reads single-quoted values over several lines", () => {
+    const r = parseDotenv("PEM='-----BEGIN-----\nab$c=\n-----END-----'\nNEXT=1\n");
+    expect(r.errors).toEqual([]);
+    expect(r.entries.map((e) => [e.key, e.value])).toEqual([["PEM", "-----BEGIN-----\nab$c=\n-----END-----"], ["NEXT", "1"]]);
+  });
+
+  it("reports an unclosed single quote and goes on with the next line", () => {
+    const r = parseDotenv("A='oops\nNEXT=1\n");
+    expect(r.errors).toEqual([{ line: 1, message: "Unterminated single quote" }]);
+    expect(r.entries.map((e) => e.key)).toEqual(["NEXT"]);
+  });
+});
+
 describe("serializeDotenv", () => {
   it("is read back unchanged by our own parser", () => {
     const r = parseDotenv(serializeDotenv(entries));

@@ -61,8 +61,8 @@ interface EnvFileEntry {
   required?: boolean;
   format?: string;
 }
-interface ConfigDoc {
-  services?: Record<string, { env_file?: EnvFileEntry[] | null; environment?: Record<string, string | null> | null }>;
+export interface ConfigDoc {
+  services?: Record<string, { env_file?: string | (string | EnvFileEntry)[] | null; environment?: Record<string, string | null> | null }>;
 }
 
 /** What went wrong, without any text that may come from an env file. */
@@ -104,11 +104,17 @@ async function discover(project: ProjectRow): Promise<Discovered[]> {
     throw new HttpError(409, "not_deployed", "The project's files are not on the server yet. Deploy it once first");
   }
   const args = [...(await composeArgs(project, false)), "--profile", "*", "config", "--no-env-resolution", "--format", "json"];
-  const doc = await composeJson(node, loc.repo, args);
+  return envFilesOf(await composeJson(node, loc.repo, args), loc);
+}
+
+/** Every env file of a `compose config` document except the main .env. */
+export function envFilesOf(doc: ConfigDoc, loc: { repo: string; projectDir: string; envFile: string }): Discovered[] {
   const found = new Map<string, Discovered>();
   for (const [service, s] of Object.entries(doc.services ?? {})) {
     const before: string[] = [];
-    for (const e of s.env_file ?? []) {
+    // Depending on its version, Compose prints an entry as an object or as a plain path.
+    for (const entry of [s.env_file ?? []].flat()) {
+      const e: EnvFileEntry = typeof entry === "string" ? { path: entry } : entry;
       const abs = path.posix.resolve(loc.projectDir, e.path);
       if (abs !== loc.envFile) {
         const outside = !abs.startsWith(loc.repo + "/");

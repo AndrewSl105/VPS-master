@@ -20,7 +20,7 @@ export interface DotenvResult {
 
 /**
  * Parses .env text: `KEY=value`, `export KEY=value`, comments, blank lines,
- * 'single' (literal), "double" (escapes \n \t \" \\, may span lines), and inline `# comments`
+ * 'single' (literal) and "double" (escapes \n \t \" \\), both may span lines, and inline `# comments`
  * after unquoted values.
  */
 export function parseDotenv(text: string): DotenvResult {
@@ -70,12 +70,17 @@ export function parseDotenv(text: string): DotenvResult {
         .replace(/\\(.)/g, (_, c: string) => (c === "n" ? "\n" : c === "t" ? "\t" : c === "r" ? "\r" : c));
       i = j;
     } else if (rest.startsWith("'")) {
-      const end = rest.indexOf("'", 1);
+      // Single-quoted, possibly multi-line. Without a closing quote only this line is an error.
+      let body = rest.slice(1);
+      let j = i;
+      while (!body.includes("'") && j + 1 < lines.length) body += "\n" + lines[++j];
+      const end = body.indexOf("'");
       if (end === -1) {
         errors.push({ line: lineNo, message: "Unterminated single quote" });
         continue;
       }
-      value = rest.slice(1, end);
+      value = body.slice(0, end);
+      i = j;
     } else {
       const hash = rest.search(/\s#/);
       if (hash !== -1) rest = rest.slice(0, hash);
