@@ -1,8 +1,8 @@
-import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, Outlet, useNavigate, useOutletContext, useParams } from "react-router";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Link, Outlet, useLocation, useNavigate, useOutletContext, useParams } from "react-router";
 import { ONBOARDING_STEPS, type OnboardingState, type OnboardingStep, type ServerDto } from "@panel/shared";
 import type { ApiError } from "../../api/client";
-import { useGeneralSettings, useProjects, useSudo } from "../../api/hooks";
+import { useOverview } from "../../api/hooks";
 import { ServerScope } from "../../api/server-scope";
 import {
   useAddServer,
@@ -17,28 +17,25 @@ import {
   type OnboardingLine,
 } from "../../api/servers";
 import { cn } from "../../lib/cn";
-import { formatBytes, formatRelative } from "../../lib/format";
+import { isProvisioned, newProjectPath } from "../../lib/current-server";
+import { formatBytes, formatRelative, formatUptime } from "../../lib/format";
+import { serverAddress } from "../../lib/server-address";
 import { Badge, type BadgeTone } from "../../ui/Badge";
 import { Button } from "../../ui/Button";
 import { CreateCard, LinkCard } from "../../ui/Card";
 import { CopyField, Section, Switch, Textarea } from "../../ui/Controls";
-import { Callout, EmptyState, Skeleton } from "../../ui/Feedback";
+import { Callout, Skeleton } from "../../ui/Feedback";
 import { Icon } from "../../ui/Icon";
 import { Field, Input } from "../../ui/Input";
 import { Modal } from "../../ui/Modal";
 import { Sparkline } from "../../ui/Sparkline";
-import { SudoDialog } from "../../ui/SudoDialog";
 import { useSudoRetry } from "../../ui/useSudoRetry";
-import { Tabs } from "../../ui/Tabs";
 import { useToast } from "../../ui/Toast";
-import { lazyNamed } from "../../lib/lazy";
-import { Kpis } from "../overview/OverviewPage";
+import { ExposureWarnings } from "../docker/Exposure";
+import { Kpis, ProjectCard } from "../overview/OverviewPage";
 import { NotFoundPage } from "../placeholder/PlaceholderPage";
-import { HealthBadge } from "../projects/status";
 
 const H1 = "text-[40px] leading-tight font-semibold tracking-[-0.02em]";
-// xterm is heavy: load it only when a shell is opened.
-const TerminalPanel = lazyNamed(() => import("../docker/TerminalPanel"), "TerminalPanel");
 
 export const STEP_LABEL: Record<OnboardingStep, string> = {
   connect: "Connect",
@@ -54,8 +51,6 @@ export const STEP_LABEL: Record<OnboardingStep, string> = {
   ready: "Ready",
   projects: "Projects",
 };
-
-const isProvisioned = (s: ServerDto) => s.transport === "local" || (!!s.dockerVersion && s.status !== "onboarding");
 
 export function ServerStatusBadge({ server }: { server: Pick<ServerDto, "status"> }) {
   const map: Record<ServerDto["status"], [BadgeTone, string]> = {
@@ -113,8 +108,7 @@ export function ServerCard({ server: s }: { server: ServerDto }) {
         <div className="min-w-0">
           <div className="truncate text-lg font-semibold">{s.name}</div>
           <div className="mt-0.5 truncate font-mono text-xs text-muted">
-            {s.transport === "local" ? "the panel's own server" : `${s.username}@${s.host}`}
-            {s.publicIpv4 && s.publicIpv4 !== s.host ? ` · ${s.publicIpv4}` : ""}
+            {serverAddress(s)}
           </div>
         </div>
         <div className="flex shrink-0 gap-1.5">
@@ -209,7 +203,7 @@ export function AddServerPage() {
             role="tab"
             aria-selected={tab === k}
             onClick={() => setTab(k)}
-            className={cn("-mb-px cursor-pointer border-b-2 px-4 py-2.5 text-sm", tab === k ? "border-fg font-medium" : "border-transparent text-muted hover:text-fg")}
+            className={cn("-mb-px cursor-pointer border-b px-4 py-2.5 text-sm", tab === k ? "border-fg font-medium" : "border-transparent text-muted hover:text-fg")}
           >
             {label}
             {k === "ssh" && <span className="ml-2 label-mono text-accent">recommended</span>}
@@ -375,7 +369,7 @@ function StepIcon({ status }: { status: OnboardingState["steps"][number]["status
   if (status === "failed") return <Icon name="x" size={14} className="text-failed-fg" />;
   if (status === "running") return <span className="inline-block size-3 animate-pulse bg-building-fg" aria-label="running" />;
   if (status === "skipped") return <span className="inline-block size-3 bg-line-soft" aria-label="skipped" />;
-  return <span className="inline-block size-3 border-[1.5px] border-line-soft" aria-hidden />;
+  return <span className="inline-block size-3 border border-line-soft" aria-hidden />;
 }
 
 const time = (t: number) => new Date(t).toLocaleTimeString([], { hour12: false });
@@ -515,26 +509,15 @@ function OnboardingPanel({ server }: { server: ServerDto }) {
 
 // ───────────── Server page ─────────────
 
-export const SERVER_TABS = [
-  { path: "", label: "Overview" },
-  { path: "containers", label: "Containers" },
-  { path: "images", label: "Images" },
-  { path: "volumes", label: "Volumes" },
-  { path: "networks", label: "Networks" },
-  { path: "disk", label: "Disk" },
-  { path: "metrics", label: "Metrics" },
-  { path: "cleanup", label: "Cleanup" },
-  { path: "terminal", label: "Terminal" },
-  { path: "settings", label: "Settings" },
-];
-
 export function useServerContext() {
   return useOutletContext<{ server: ServerDto }>();
 }
 
 export function ServerLayout() {
   const { serverId } = useParams();
+  const { pathname } = useLocation();
   const { data: server, isPending, error } = useServer(serverId);
+  const onTerminal = /^\/servers\/[^/]+\/terminal\/?$/.test(pathname);
 
   if (isPending) return <Skeleton className="h-64" />;
   if ((error as ApiError | null)?.status === 404) return <NotFoundPage />;
@@ -551,10 +534,7 @@ export function ServerLayout() {
 
   return (
     <>
-      <Link to="/servers" className="inline-flex items-center gap-1 text-[13px] text-muted no-underline hover:text-fg">
-        <Icon name="chevronLeft" size={14} /> Servers
-      </Link>
-      <div className="mt-2 flex flex-wrap items-center gap-3.5">
+      <div className="flex flex-wrap items-center gap-3.5">
         <h1 className={cn(H1, "truncate")}>{server.name}</h1>
         <TransportBadge transport={server.transport} />
         <ServerStatusBadge server={server} />
@@ -600,10 +580,8 @@ export function ServerLayout() {
 
       {ready ? (
         <>
-          <div className="mt-7">
-            <Tabs label="Server" items={SERVER_TABS.map((t) => ({ label: t.label, to: t.path ? `${base}/${t.path}` : base, end: !t.path }))} />
-          </div>
-          <div className="mt-8">
+          {/* Another server gets fresh pages (no drawers or drafts carried over); open terminals survive the switch. */}
+          <div key={onTerminal ? "terminal" : server.id} className="mt-8 border-t border-line-soft pt-8">
             <ServerScope serverId={server.id} embedded>
               <Outlet context={{ server }} />
             </ServerScope>
@@ -620,43 +598,41 @@ export function ServerLayout() {
 
 export function ServerOverviewTab() {
   const { server } = useServerContext();
-  const projects = useProjects();
-  const mine = useMemo(() => (projects.data ?? []).filter((p) => p.serverId === server.id), [projects.data, server.id]);
+  const navigate = useNavigate();
+  const { data: overview, isPending } = useOverview();
+  const mine = (overview?.projects ?? []).filter((p) => p.serverId === server.id);
+  // The panel's own machine isn't onboarded, so its facts come from the overview.
+  const own = server.transport === "local" ? overview?.server : undefined;
+  const cores = server.cpuCount ?? own?.cpuCores;
+  const mem = server.memTotal ?? own?.memTotal;
   return (
     <>
       {server.kpi ? (
-        <Kpis kpi={server.kpi} cores={server.cpuCount ?? 1} />
+        <Kpis kpi={server.kpi} cores={cores} />
       ) : (
         <Callout>
           <Icon name="clock" className="mt-0.5 shrink-0" /> Collecting metrics… (first values within ~20 seconds)
         </Callout>
       )}
-      <Section title="Projects on this server" className="mt-10">
-        {mine.length ? (
-          <ul className="divide-y divide-line-soft border-strong">
-            {mine.map((p) => (
-              <li key={p.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                <Link to={`/projects/${p.slug}`} className="font-medium">
-                  {p.name}
-                </Link>
-                <HealthBadge project={p} />
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-sm text-muted">No projects on this server yet. Deploying projects to added servers arrives with the next update of the panel.</p>
-        )}
+      <ExposureWarnings className="mt-6" />
+      <Section title="Projects" className="mt-10">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-6">
+          {isPending ? <Skeleton className="h-[150px]" /> : mine.map((p) => <ProjectCard key={p.id} project={p} />)}
+          <CreateCard title="Create new project" hint={`Runs on ${server.name}`} onClick={() => navigate(newProjectPath(server.id))} />
+        </div>
       </Section>
       <Section title="Facts">
         <dl className="grid grid-cols-[160px_1fr] gap-x-6 gap-y-2 text-sm">
           {(
             [
-              ["CPU", server.cpuCount ? `${server.cpuCount} cores` : null],
-              ["Memory", server.memTotal ? formatBytes(server.memTotal) : null],
+              ["Hostname", own?.hostname],
+              ["CPU", cores ? `${cores} cores` : null],
+              ["Memory", mem ? formatBytes(mem) : null],
               ["Architecture", server.arch],
-              ["OS", server.os],
+              ["OS", server.os ?? own?.os],
+              ["Uptime", own ? formatUptime(own.uptimeSec) : null],
               ["Docker", server.dockerVersion],
-              ["Public IPv4", server.publicIpv4],
+              ["Public IPv4", server.publicIpv4 ?? own?.publicIp],
               ["Public IPv6", server.publicIpv6],
               ["Host key", server.hostKeyFingerprint],
             ] as const
@@ -671,41 +647,6 @@ export function ServerOverviewTab() {
         </dl>
       </Section>
     </>
-  );
-}
-
-export function ServerTerminalTab() {
-  const { server } = useServerContext();
-  const settings = useGeneralSettings();
-  const sudo = useSudo();
-  const [open, setOpen] = useState(false);
-  const [asking, setAsking] = useState(false);
-  if (settings.data && !settings.data.hostTerminalEnabled) {
-    return (
-      <Callout>
-        <Icon name="shield" className="mt-0.5 shrink-0" /> Server shells are off. Turn them on in <Link to="/settings/security">Settings → Security</Link>.
-      </Callout>
-    );
-  }
-  if (!open) {
-    return (
-      <>
-        <EmptyState
-          title={`Root shell on ${server.name}${server.transport === "ssh" ? ` (SSH as ${server.username})` : ""}. Every session is recorded in the audit log.`}
-          action={
-            <Button variant="primary" onClick={() => (sudo.data?.active ? setOpen(true) : setAsking(true))}>
-              <Icon name="terminal" /> Open shell
-            </Button>
-          }
-        />
-        <SudoDialog open={asking} onOpenChange={setAsking} reason={`Opening a root shell on ${server.name}.`} onConfirmed={() => (setAsking(false), setOpen(true))} />
-      </>
-    );
-  }
-  return (
-    <Suspense fallback={<div className="p-5 font-mono text-xs text-muted">Loading terminal…</div>}>
-      <TerminalPanel target={{ kind: "host", serverId: server.id }} className="h-[min(640px,70vh)]" />
-    </Suspense>
   );
 }
 
@@ -872,7 +813,7 @@ function SetupLogSection({ server }: { server: ServerDto }) {
               <div className="flex flex-wrap items-center gap-3">
                 {runs.data!.length > 1 && (
                   <select
-                    className="h-9 border-[1.5px] border-line-soft bg-bg px-2 text-sm focus:border-accent focus:outline-none"
+                    className="h-9 border border-line-soft bg-bg px-2 text-sm focus:border-accent focus:outline-none"
                     value={index}
                     onChange={(e) => setIndex(Number(e.target.value))}
                     aria-label="Setup run"

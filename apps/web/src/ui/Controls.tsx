@@ -57,7 +57,7 @@ export async function copyText(text: string): Promise<boolean> {
 export function CopyField({ value, label, multiline }: { value: string; label: string; multiline?: boolean }) {
   const { toast } = useToast();
   return (
-    <div className="flex items-stretch border-[1.5px] border-line-soft">
+    <div className="flex items-stretch border border-line-soft">
       <code
         className={cn(
           "min-w-0 flex-1 bg-subtle px-3 py-2 font-mono text-xs",
@@ -69,7 +69,7 @@ export function CopyField({ value, label, multiline }: { value: string; label: s
       </code>
       <button
         type="button"
-        className="flex shrink-0 cursor-pointer items-center gap-1.5 border-l-[1.5px] border-line-soft px-3 text-[13px] font-medium hover:bg-hover"
+        className="flex shrink-0 cursor-pointer items-center gap-1.5 border-l border-line-soft px-3 text-[13px] font-medium hover:bg-hover"
         onClick={async () => toast((await copyText(value)) ? `${label} copied` : "Copy failed: select and copy manually")}
       >
         <Icon name="copy" size={14} /> Copy
@@ -84,12 +84,12 @@ export function SecretField({ label, reveal }: { label: string; reveal: () => Pr
   const [loading, setLoading] = useState(false);
   if (value !== null) return <CopyField value={value} label={label} />;
   return (
-    <div className="flex items-stretch border-[1.5px] border-line-soft">
+    <div className="flex items-stretch border border-line-soft">
       <code className="flex-1 bg-subtle px-3 py-2 font-mono text-xs tracking-widest text-muted">••••••••••••••••</code>
       <button
         type="button"
         disabled={loading}
-        className="flex shrink-0 cursor-pointer items-center gap-1.5 border-l-[1.5px] border-line-soft px-3 text-[13px] font-medium hover:bg-hover"
+        className="flex shrink-0 cursor-pointer items-center gap-1.5 border-l border-line-soft px-3 text-[13px] font-medium hover:bg-hover"
         onClick={async () => {
           setLoading(true);
           try {
@@ -114,7 +114,7 @@ export interface MenuAction {
   separatorBefore?: boolean;
 }
 
-export const menuContentClass = "z-50 min-w-[220px] border-strong bg-bg py-1 shadow-hard";
+export const menuContentClass = "z-50 min-w-[220px] border-strong bg-bg py-1 shadow-pop";
 export const menuItemClass =
   "flex cursor-pointer items-center gap-2 px-3.5 py-2 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:opacity-40 data-[highlighted]:bg-accent-soft";
 
@@ -185,7 +185,7 @@ export function KebabMenu({ actions, label }: { actions: MenuAction[]; label: st
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
         aria-label={label}
-        className="inline-flex size-8 cursor-pointer items-center justify-center border border-line-soft bg-bg hover:border-line"
+        className="inline-flex size-8 cursor-pointer items-center justify-center border border-line-soft bg-bg hover:border-line-strong"
       >
         <Icon name="more" />
       </DropdownMenu.Trigger>

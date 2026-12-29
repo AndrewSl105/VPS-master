@@ -41,7 +41,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {items.map((t) => (
           <div
             key={t.id}
-            className="pointer-events-auto flex items-start gap-3 bg-fg px-4 py-3 text-sm text-bg shadow-[4px_4px_0_var(--accent)]"
+            className="pointer-events-auto flex items-start gap-3 bg-fg px-4 py-3 text-sm text-bg shadow-pop"
           >
             {t.tone === "error" && <Icon name="alert" className="mt-0.5 shrink-0 text-[#fca5a5]" />}
             <span className="flex-1">{t.message}</span>

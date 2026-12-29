@@ -97,7 +97,7 @@ export function TimeSeriesChart({
           return {
             label: s.label,
             stroke: c,
-            width: 2,
+            width: 1.5,
             fill: s.fill ? withAlpha(c, 0.1) : undefined,
             points: { show: false },
             spanGaps: false,

@@ -5,7 +5,6 @@ import { createRoot } from "react-dom/client";
 import { createBrowserRouter, Navigate, RouterProvider, useLocation } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApiError } from "./api/client";
-import { CurrentServerScope } from "./api/server-scope";
 import { LoginPage, RequireAuth, SetupPage } from "./features/auth/AuthPages";
 import { OverviewPage } from "./features/overview/OverviewPage";
 import { NotFoundPage, PlaceholderPage } from "./features/placeholder/PlaceholderPage";
@@ -29,7 +28,6 @@ import {
   ServerLayout,
   ServerOverviewTab,
   ServerSettingsTab,
-  ServerTerminalTab,
   ServersPage,
 } from "./features/servers/ServerPages";
 import { ProjectLogsTab } from "./features/logs/ProjectLogsTab";
@@ -54,7 +52,7 @@ import { BackupsSettingsPage, ProjectBackupsTab } from "./features/backups/Backu
 import { ApiPage } from "./features/settings/ApiPage";
 import { UpdatePage } from "./features/settings/UpdatePage";
 import { AppShell } from "./layout/AppShell";
-import { ALL_NAV_ITEMS } from "./layout/nav";
+import { GLOBAL_NAV_ITEMS } from "./layout/nav";
 import { ToastProvider } from "./ui/Toast";
 import "./styles/index.css";
 
@@ -144,7 +142,11 @@ const router = createBrowserRouter([
             ),
           },
           { path: "cleanup", element: <CleanupPage /> },
-          { path: "terminal", element: <ServerTerminalTab /> },
+          { path: "terminal", element: (
+              <Lazy>
+                <TerminalPage />
+              </Lazy>
+            ) },
           { path: "settings", element: <ServerSettingsTab /> },
           { path: "*", element: <NotFoundPage /> },
         ],
@@ -152,25 +154,15 @@ const router = createBrowserRouter([
       { path: "settings/github", element: <GithubSettingsPage /> },
       { path: "env-groups", element: <EnvGroupsPage /> },
       // Pre-0.11 URLs: the local server's pages.
-      ...["containers", "images", "volumes", "networks", "disk", "metrics", "cleanup"].map((p) => ({ path: p, element: <ToLocalServer page={p} /> })),
+      ...["containers", "images", "volumes", "networks", "disk", "metrics", "cleanup", "terminal"].map((p) => ({ path: p, element: <ToLocalServer page={p} /> })),
       { path: "settings/security", element: <SecurityPage /> },
-      {
-        path: "terminal",
-        element: (
-          <Lazy>
-            <CurrentServerScope>
-              <TerminalPage />
-            </CurrentServerScope>
-          </Lazy>
-        ),
-      },
       { path: "settings/domains", element: <DomainsSettingsPage /> },
       { path: "settings/audit", element: <AuditPage /> },
       { path: "settings/backups", element: <BackupsSettingsPage /> },
       { path: "settings/api", element: <ApiPage /> },
       { path: "settings/updates", element: <UpdatePage /> },
       { path: "env-groups/:groupId", element: <EnvGroupPage /> },
-      ...ALL_NAV_ITEMS.filter((i) => i.phase).map((i) => ({ path: i.to.slice(1), element: <PlaceholderPage /> })),
+      ...GLOBAL_NAV_ITEMS.filter((i) => i.phase).map((i) => ({ path: i.to.slice(1), element: <PlaceholderPage /> })),
       { path: "*", element: <NotFoundPage /> },
     ],
   },

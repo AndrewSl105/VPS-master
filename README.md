@@ -93,7 +93,7 @@ ports. Servers can be switched between SSH and the agent at any time without res
 
 - **New project → Server** picks where a project runs. Git still runs on the panel (deploy keys and tokens never reach
   servers); the commit's files are copied to the server, and files git doesn't track (`./data`, uploads) are kept.
-- The sidebar's **server switcher** sets which server the Containers, Images, Volumes, Networks, Disk, Metrics, Cleanup and
+- The **server button in the header** (or a card on Home) sets which server the Containers, Images, Volumes, Networks, Disk, Metrics, Cleanup and
   Terminal pages show. Old URLs such as `/containers` open the local server's pages.
 - Each server has Overview, Docker pages, Metrics, Cleanup, an SSH Terminal and Settings: rename, public IPs, rotate the
   panel's key, accept a new host key after a reinstall, remove the server.
@@ -113,7 +113,7 @@ restic, straight to S3; it never passes through the panel. Restore the panel wit
 
 ## Terminal
 
-Sidebar → **Terminal** opens shells in tabs or separate windows: inside any running container, or a **root shell on the
+Pick a server, then sidebar → **Terminal** opens shells in tabs or separate windows: inside any running container, or a **root shell on the
 server** (enable it in Settings → Security; each session asks for your password and 2FA code, valid for 15 minutes).
 Turn on two-factor auth before enabling the server shell.
 

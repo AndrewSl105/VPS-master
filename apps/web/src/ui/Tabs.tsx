@@ -7,7 +7,7 @@ export interface TabItem {
   end?: boolean;
 }
 
-/** Route-driven tabs with a 2px black underline on the active one. */
+/** Route-driven tabs with a thin underline on the active one. */
 export function Tabs({ items, label }: { items: TabItem[]; label: string }) {
   return (
     <nav aria-label={label} className="flex gap-7 overflow-x-auto border-b border-line-soft">
@@ -18,7 +18,7 @@ export function Tabs({ items, label }: { items: TabItem[]; label: string }) {
           end={t.end}
           className={({ isActive }) =>
             cn(
-              "-mb-px border-b-2 py-3 whitespace-nowrap no-underline transition-colors",
+              "border-b py-3 whitespace-nowrap no-underline transition-colors",
               isActive ? "border-fg font-medium text-fg" : "border-transparent text-muted hover:text-fg",
             )
           }

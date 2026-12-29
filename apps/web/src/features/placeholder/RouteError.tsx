@@ -12,11 +12,11 @@ export function RouteError() {
 
   return (
     <div className="flex min-h-screen flex-col bg-subtle">
-      <header className="flex h-16 items-center gap-2.5 border-b-[1.5px] border-line bg-bg px-5 text-base font-semibold">
+      <header className="flex h-16 items-center gap-2.5 border-b border-line bg-bg px-5 text-base font-semibold">
         <Logo /> panel
       </header>
       <main className="flex flex-1 items-start justify-center px-4 py-16">
-        <div className="w-full max-w-[520px] border-strong bg-bg p-8 shadow-hard">
+        <div className="w-full max-w-[520px] border-strong bg-bg p-8 shadow-pop">
           <h1 className="text-[28px] leading-tight font-semibold tracking-[-0.02em]">
             {updated ? "The panel was updated" : notFound ? "Page not found" : "Something went wrong"}
           </h1>

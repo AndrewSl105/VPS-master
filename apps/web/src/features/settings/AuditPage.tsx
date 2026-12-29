@@ -51,7 +51,7 @@ export function AuditPage() {
           value={action}
           onChange={(e) => setAction(e.target.value)}
           aria-label="Filter by action"
-          className="h-9 border-[1.5px] border-line-soft bg-bg px-2 text-sm focus:border-accent focus:outline-none"
+          className="h-9 border border-line-soft bg-bg px-2 text-sm focus:border-accent focus:outline-none"
         >
           {FILTERS.map((f) => (
             <option key={f.value} value={f.value}>

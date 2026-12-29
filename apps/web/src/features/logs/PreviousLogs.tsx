@@ -46,7 +46,7 @@ export function PreviousLogs({ projectId, service }: { projectId: string; servic
             <>
               <div className="flex flex-wrap items-center gap-3">
                 <select
-                  className="h-9 border-[1.5px] border-line-soft bg-bg px-2 text-sm focus:border-accent focus:outline-none"
+                  className="h-9 border border-line-soft bg-bg px-2 text-sm focus:border-accent focus:outline-none"
                   value={current.id}
                   onChange={(e) => setPicked(e.target.value)}
                   aria-label="Saved log"

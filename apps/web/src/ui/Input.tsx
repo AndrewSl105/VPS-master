@@ -2,7 +2,7 @@ import { useId, type InputHTMLAttributes, type ReactNode } from "react";
 import { cn } from "../lib/cn";
 
 export const inputClass =
-  "h-10 w-full rounded-xs border-[1.5px] border-line-soft bg-bg px-3 text-sm text-fg transition-colors placeholder:text-muted hover:border-[#c4c4c4] focus:border-accent focus:outline-none aria-[invalid=true]:border-danger";
+  "h-10 w-full rounded-xs border border-line-soft bg-bg px-3 text-sm text-fg transition-colors placeholder:text-muted hover:border-[#c4c4c4] focus:border-accent focus:outline-none aria-[invalid=true]:border-danger";
 
 export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
   // An explicit width (w-20, w-[320px]…) replaces the default full width.

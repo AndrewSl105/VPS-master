@@ -130,15 +130,15 @@ export function ContainerTable({ containers, showProject }: { containers: Contai
 
   const quick = (c: ContainerDto) => (
     <div className="inline-flex gap-1">
-      <button type="button" className="h-8 cursor-pointer border border-line-soft px-2.5 text-xs font-medium hover:border-line" onClick={() => setPanel({ kind: "logs", c })}>
+      <button type="button" className="h-8 cursor-pointer border border-line-soft px-2.5 text-xs font-medium hover:border-line-strong" onClick={() => setPanel({ kind: "logs", c })}>
         Logs
       </button>
       {c.state === "running" ? (
-        <button type="button" aria-label={`Restart ${c.name}`} title="Restart" className="inline-flex size-8 cursor-pointer items-center justify-center border border-line-soft hover:border-line" onClick={() => run("restart", [c.id], c.name)}>
+        <button type="button" aria-label={`Restart ${c.name}`} title="Restart" className="inline-flex size-8 cursor-pointer items-center justify-center border border-line-soft hover:border-line-strong" onClick={() => run("restart", [c.id], c.name)}>
           <Icon name="refresh" size={14} />
         </button>
       ) : (
-        <button type="button" aria-label={`Start ${c.name}`} title="Start" disabled={c.protected} className="inline-flex size-8 cursor-pointer items-center justify-center border border-line-soft hover:border-line disabled:opacity-40" onClick={() => run("start", [c.id], c.name)}>
+        <button type="button" aria-label={`Start ${c.name}`} title="Start" disabled={c.protected} className="inline-flex size-8 cursor-pointer items-center justify-center border border-line-soft hover:border-line-strong disabled:opacity-40" onClick={() => run("start", [c.id], c.name)}>
           <Icon name="play" size={14} />
         </button>
       )}

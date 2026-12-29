@@ -1,7 +1,7 @@
 import type { SVGProps } from "react";
 import { LOGO_PATH, LOGO_VIEWBOX } from "./logoPath";
 
-/** 16×16 line icons, 1.5px stroke, currentColor. */
+/** 16×16 line icons, 1.25px stroke, currentColor. */
 const PATHS = {
   server: <path d="M2 2.5h12V7H2zM2 9h12v4.5H2zM4.5 4.75h1M4.5 11.25h1M9 4.75h2.5M9 11.25h2.5" />,
   folder: <path d="M1.5 3.5h5l1.5 2h6.5v8h-13z" />,
@@ -93,6 +93,7 @@ const PATHS = {
     </>
   ),
   rocket: <path d="M9.5 2.5c2-1 4-1 4-1s0 2-1 4L8 10 6 8zM6 8l-3 .5L2 10l3 1M8 10l-.5 3L6 14l-1-3" />,
+  settings: <path d="M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6M8 2.5h4v4H8zM4 9.5h4v4H4z" />,
   home: <path d="M2 7.5L8 2l6 5.5V14H2zM6.5 14v-4h3v4" />,
   copy: (
     <>
@@ -158,7 +159,7 @@ export function Icon({ name, size = 16, ...rest }: { name: IconName; size?: numb
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.5}
+      strokeWidth={1.25}
       strokeLinecap="square"
       aria-hidden="true"
       focusable="false"

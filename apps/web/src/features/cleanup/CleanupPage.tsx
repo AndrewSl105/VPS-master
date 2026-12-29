@@ -129,7 +129,7 @@ export function CleanupPage() {
                   key={p.cron}
                   type="button"
                   onClick={() => set("schedule", p.cron)}
-                  className={cn("h-8 cursor-pointer border px-2.5 text-[13px]", draft.schedule === p.cron ? "border-line bg-fg text-bg" : "border-line-soft hover:border-line")}
+                  className={cn("h-8 cursor-pointer border px-2.5 text-[13px]", draft.schedule === p.cron ? "border-line bg-fg text-bg" : "border-line-soft hover:border-line-strong")}
                 >
                   {p.label}
                 </button>

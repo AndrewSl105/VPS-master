@@ -1,6 +1,6 @@
 import { useServers } from "../../api/servers";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import {
   createProjectSchema,
   looksSecret,
@@ -94,8 +94,8 @@ function AuthOption({
   return (
     <label
       className={cn(
-        "flex cursor-pointer gap-3 border-[1.5px] p-4 transition-colors",
-        active ? "border-line bg-subtle" : "border-line-soft hover:border-[#c4c4c4]",
+        "flex cursor-pointer gap-3 border p-4 transition-colors",
+        active ? "border-fg bg-subtle" : "border-line-soft hover:border-[#c4c4c4]",
         disabled && "cursor-not-allowed opacity-50",
       )}
     >
@@ -131,7 +131,11 @@ function RepoStep({ onCreated }: { onCreated: (p: ProjectDto) => void }) {
   const create = useCreateProject();
   const servers = useServers();
   const ready = (servers.data ?? []).filter((x) => x.transport === "local" || (!!x.dockerVersion && x.status !== "onboarding"));
-  const [serverId, setServerId] = useState("local");
+  // The URL holds the choice, so the header and menu follow it.
+  const [params, setParams] = useSearchParams();
+  const serverId = params.get("server") ?? "local";
+  const picked = servers.data?.find((x) => x.id === serverId);
+  const serverError = !servers.data || picked?.transport === "local" || picked?.status === "online" ? undefined : picked ? `${picked.name} is not online. Pick another server.` : "This server no longer exists. Pick another one.";
 
   const repoName = /([^/:]+?)(?:\.git)?\/?$/.exec(repoUrl.trim())?.[1] ?? "";
   const effectiveName = nameTouched ? name : repoName;
@@ -190,7 +194,7 @@ function RepoStep({ onCreated }: { onCreated: (p: ProjectDto) => void }) {
           {(p) => (
             <select
               {...p}
-              className="h-10 w-full rounded-xs border-[1.5px] border-line-soft bg-bg px-3 text-sm focus:border-accent focus:outline-none"
+              className="h-10 w-full rounded-xs border border-line-soft bg-bg px-3 text-sm focus:border-accent focus:outline-none"
               value={repoUrl}
               onChange={(e) => {
                 setRepoUrl(e.target.value);
@@ -237,15 +241,16 @@ function RepoStep({ onCreated }: { onCreated: (p: ProjectDto) => void }) {
         </Field>
       </div>
 
-      {ready.length > 1 && (
-        <Field label="Server" hint="Where the project is built and runs. Offline servers can't be picked.">
+      {(ready.length > 1 || serverError) && (
+        <Field label="Server" error={serverError} hint="Where the project is built and runs. Offline servers can't be picked.">
           {(p) => (
             <select
               {...p}
-              className="h-10 w-full rounded-xs border-[1.5px] border-line-soft bg-bg px-3 text-sm focus:border-accent focus:outline-none"
+              className="h-10 w-full rounded-xs border border-line-soft bg-bg px-3 text-sm focus:border-accent focus:outline-none"
               value={serverId}
-              onChange={(e) => setServerId(e.target.value)}
+              onChange={(e) => setParams({ server: e.target.value }, { replace: true })}
             >
+              {!ready.some((x) => x.id === serverId) && <option value={serverId}>{picked?.name ?? "Select a server…"}</option>}
               {ready.map((x) => (
                 <option key={x.id} value={x.id} disabled={x.status !== "online"}>
                   {x.name} {x.transport === "local" ? "(this server)" : `(${x.publicIpv4 ?? x.host})`} {x.status === "online" ? "● online" : `○ ${x.status}`}
@@ -263,10 +268,10 @@ function RepoStep({ onCreated }: { onCreated: (p: ProjectDto) => void }) {
       )}
 
       <div className="flex justify-end gap-2 border-t border-line-soft pt-5">
-        <Link to="/" className={buttonClass("secondary")}>
+        <Link to={params.get("server") ? `/servers/${encodeURIComponent(serverId)}` : "/"} className={buttonClass("secondary")}>
           Cancel
         </Link>
-        <Button type="submit" variant="primary" loading={create.isPending}>
+        <Button type="submit" variant="primary" loading={create.isPending} disabled={!!serverError}>
           Continue
         </Button>
       </div>
@@ -337,7 +342,7 @@ function ComposeStep({ project, onBack, onNext }: { project: ProjectDto; onBack:
       </div>
 
       {result && (
-        <div className={cn("border-[1.5px] p-4 text-sm", result.ok ? "border-live-fg/40 bg-live-bg text-live-fg" : "border-failed-fg/40 bg-failed-bg text-failed-fg")} role="status">
+        <div className={cn("border p-4 text-sm", result.ok ? "border-live-fg/40 bg-live-bg text-live-fg" : "border-failed-fg/40 bg-failed-bg text-failed-fg")} role="status">
           <div className="flex items-start gap-2">
             <Icon name={result.ok ? "check" : "x"} className="mt-0.5 shrink-0" />
             <span>{result.message}</span>

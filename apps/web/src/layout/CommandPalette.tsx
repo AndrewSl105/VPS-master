@@ -7,8 +7,8 @@ import { useDeploy, useOverview, useProjectAction } from "../api/hooks";
 import { Icon } from "../ui/Icon";
 import { useToast } from "../ui/Toast";
 import { useServers } from "../api/servers";
-import { useCurrentServer } from "../lib/current-server";
-import { ALL_NAV_ITEMS } from "./nav";
+import { isProvisioned, newProjectPath, useActiveServer } from "../lib/current-server";
+import { GLOBAL_NAV_ITEMS, serverNav } from "./nav";
 
 const itemClass =
   "flex h-10 cursor-pointer items-center gap-2.5 px-3 text-sm data-[selected=true]:bg-accent-soft data-[selected=true]:text-accent";
@@ -23,13 +23,15 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const action = useProjectAction();
   const projects = data?.projects ?? [];
   const servers = useServers();
-  const cur = useCurrentServer();
-  const sv = `/servers/${encodeURIComponent(cur.id)}`;
-  // Containers of the server picked in the sidebar.
+  const { id: activeId, server } = useActiveServer();
+  const ready = !!server && isProvisioned(server);
+  const sv = `/servers/${encodeURIComponent(activeId ?? "")}`;
+  const pages = [...(server ? serverNav(server.id, [], ready).flatMap((s) => s.items) : []), ...GLOBAL_NAV_ITEMS];
+  // Containers of the active server; none on panel-wide pages.
   const containers = useQuery({
-    queryKey: ["containers", cur.id, "all"],
+    queryKey: ["containers", activeId, "all"],
     queryFn: () => api<ContainerDto[]>(`${sv}/containers`),
-    enabled: open,
+    enabled: open && ready,
     staleTime: 10_000,
   });
 
@@ -44,7 +46,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       onOpenChange={onOpenChange}
       label="Command palette"
       overlayClassName="fixed inset-0 z-40 bg-fg/30"
-      contentClassName="fixed top-[12vh] left-1/2 z-50 w-[min(640px,calc(100vw-32px))] -translate-x-1/2 border-strong bg-bg shadow-hard"
+      contentClassName="fixed top-[12vh] left-1/2 z-50 w-[min(640px,calc(100vw-32px))] -translate-x-1/2 border-strong bg-bg shadow-pop"
     >
       <div className="flex items-center gap-2.5 border-b border-line-soft px-4">
         <Icon name="search" className="text-muted" />
@@ -135,7 +137,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
               ))}
           </Command.Group>
         )}
-        {!!containers.data?.length && (
+        {ready && !!containers.data?.length && (
           <Command.Group heading="Containers" className={groupClass}>
             {containers.data.map((c) => (
               <Command.Item
@@ -163,16 +165,16 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 key={`sh-${s.id}`}
                 value={`server shell terminal ssh ${s.name}`}
                 className={itemClass}
-                onSelect={() => run(() => navigate(`/servers/${s.id}/terminal`))}
+                onSelect={() => run(() => navigate(`/servers/${s.id}/terminal?target=host`))}
               >
                 <Icon name="terminal" /> Shell on server {s.name}
               </Command.Item>
             ))}
           </Command.Group>
         )}
-        <Command.Group heading="Terminal" className={groupClass}>
-          <Command.Item value="terminal server shell root ssh" className={itemClass} onSelect={() => run(() => navigate("/terminal?target=host"))}>
-            <Icon name="terminal" /> Open server shell
+        {ready && <Command.Group heading="Terminal" className={groupClass}>
+          <Command.Item value="terminal server shell root ssh" className={itemClass} onSelect={() => run(() => navigate(`${sv}/terminal?target=host`))}>
+            <Icon name="terminal" /> Open shell on {server.name}
           </Command.Item>
           {containers.data
             ?.filter((c) => c.state === "running" && !c.protected)
@@ -181,14 +183,14 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 key={`term-${c.id}`}
                 value={`terminal shell exec ${c.name}`}
                 className={itemClass}
-                onSelect={() => run(() => navigate(`/terminal?container=${c.id}`))}
+                onSelect={() => run(() => navigate(`${sv}/terminal?container=${c.id}`))}
               >
                 <Icon name="terminal" /> Shell in <span className="font-mono">{c.name}</span>
               </Command.Item>
             ))}
-        </Command.Group>
+        </Command.Group>}
         <Command.Group heading="Create" className={groupClass}>
-          <Command.Item value="new project create" className={itemClass} onSelect={() => run(() => navigate("/projects/new"))}>
+          <Command.Item value="new project create" className={itemClass} onSelect={() => run(() => navigate(newProjectPath(activeId)))}>
             <Icon name="plus" /> New project
           </Command.Item>
           <Command.Item value="add server new create ssh" className={itemClass} onSelect={() => run(() => navigate("/servers/new"))}>
@@ -196,10 +198,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           </Command.Item>
         </Command.Group>
         <Command.Group heading="Go to" className={groupClass}>
-          <Command.Item value="overview home" className={itemClass} onSelect={() => run(() => navigate("/"))}>
-            <Icon name="home" /> Overview
-          </Command.Item>
-          {ALL_NAV_ITEMS.filter((i) => i.to !== "/").map((i) => (
+          {pages.map((i) => (
             <Command.Item
               key={i.to}
               value={`go ${i.label}`}

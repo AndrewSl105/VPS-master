@@ -6,7 +6,7 @@ export function KpiGrid({ children, label }: { children: ReactNode; label: strin
   return (
     <section
       aria-label={label}
-      className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-px border-strong bg-line-soft"
+      className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-px border-strong bg-line-soft bg-clip-padding"
     >
       {children}
     </section>
