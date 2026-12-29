@@ -37,6 +37,16 @@ export const changePasswordSchema = z.object({
 });
 export type LoginInput = z.infer<typeof loginSchema>;
 
+/** A WebAuthn response from the browser (`@simplewebauthn/browser`); validated by `@simplewebauthn/server`. */
+export const webauthnResponseSchema = z.object({ id: z.string().min(1).max(1024), response: z.record(z.string(), z.unknown()) }).passthrough();
+
+export const passkeyRegisterSchema = z.object({
+  name: z.string().trim().min(1, "Required").max(60),
+  response: webauthnResponseSchema,
+});
+
+export const passkeyRenameSchema = z.object({ name: z.string().trim().min(1, "Required").max(60) });
+
 export const sudoSchema = z.object({
   password: z.string().min(1, "Required").max(256),
   code: z.string().trim().max(32).optional(),

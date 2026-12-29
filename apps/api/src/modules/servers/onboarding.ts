@@ -445,13 +445,15 @@ export class OnboardingJob {
       const read = async (p: string) => (await t.readHostFile(p).catch(() => null)) ?? "";
       let ipv4 = parsePublicIpv4(await read("/proc/net/fib_trie"));
       const ipv6 = parsePublicIpv6(await read("/proc/net/if_inet6"));
+      // A public address on the machine's own interface is its own (not a NAT's shared one).
+      const ownIpv4 = ipv4;
       const entered = /^\d{1,3}(\.\d{1,3}){3}$/.test(row.host!) ? row.host! : null;
       if (entered && ipv4 !== entered) {
         // Typical behind 1:1 NAT (the interface only has a private address): what the user typed is public.
         this.line(ipv4 ? `The server's interface has ${ipv4}; using the address you entered, ${entered}` : `Using the address you entered, ${entered}`);
         ipv4 = entered;
       }
-      const twin = sameMachineAs({ id: row.id, publicIpv4: ipv4, publicIpv6: ipv6 });
+      const twin = sameMachineAs({ id: row.id, publicIpv4: ownIpv4, publicIpv6: ipv6 });
       if (twin.length) throw new StepFailure(sameMachineMessage(twin));
       this.setRow({ publicIpv4: ipv4, publicIpv6: ipv6 });
       this.line(`Public IPv4: ${ipv4 ?? "none"}, IPv6: ${ipv6 ?? "none"} (editable in the server's settings)`);

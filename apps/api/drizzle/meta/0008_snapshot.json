@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "9cbed14c-93a9-41b3-a0d6-a951086250ed",
+  "id": "212d2947-88e4-4051-9a3b-d0ea3f631e67",
   "prevId": "89668449-30b4-4b74-9206-4227d2be7c44",
   "tables": {
     "alerts": {
@@ -1256,14 +1256,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "file": {
-          "name": "file",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "''"
-        },
         "key": {
           "name": "key",
           "type": "text",
@@ -1300,7 +1292,6 @@
           "name": "env_vars_project_key_uq",
           "columns": [
             "project_id",
-            "file",
             "key"
           ],
           "isUnique": true
@@ -1375,14 +1366,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "file": {
-          "name": "file",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "''"
-        },
         "version": {
           "name": "version",
           "type": "integer",
@@ -1418,7 +1401,6 @@
           "name": "env_versions_project_uq",
           "columns": [
             "project_id",
-            "file",
             "version"
           ],
           "isUnique": true
@@ -1616,8 +1598,8 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "project_env_files": {
-      "name": "project_env_files",
+    "passkeys": {
+      "name": "passkeys",
       "columns": {
         "id": {
           "name": "id",
@@ -1626,25 +1608,47 @@
           "notNull": true,
           "autoincrement": false
         },
-        "project_id": {
-          "name": "project_id",
+        "user_id": {
+          "name": "user_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
         },
-        "path": {
-          "name": "path",
+        "credential_id": {
+          "name": "credential_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
         },
-        "content_hash": {
-          "name": "content_hash",
+        "public_key": {
+          "name": "public_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "counter": {
+          "name": "counter",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "transports": {
+          "name": "transports",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
           "autoincrement": false
         },
         "created_at": {
@@ -1654,25 +1658,38 @@
           "notNull": true,
           "autoincrement": false,
           "default": "(unixepoch() * 1000)"
+        },
+        "last_used_at": {
+          "name": "last_used_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {
-        "project_env_files_path_uq": {
-          "name": "project_env_files_path_uq",
+        "passkeys_credential_id_unique": {
+          "name": "passkeys_credential_id_unique",
           "columns": [
-            "project_id",
-            "path"
+            "credential_id"
           ],
           "isUnique": true
+        },
+        "passkeys_user_idx": {
+          "name": "passkeys_user_idx",
+          "columns": [
+            "user_id"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {
-        "project_env_files_project_id_projects_id_fk": {
-          "name": "project_env_files_project_id_projects_id_fk",
-          "tableFrom": "project_env_files",
-          "tableTo": "projects",
+        "passkeys_user_id_users_id_fk": {
+          "name": "passkeys_user_id_users_id_fk",
+          "tableFrom": "passkeys",
+          "tableTo": "users",
           "columnsFrom": [
-            "project_id"
+            "user_id"
           ],
           "columnsTo": [
             "id"

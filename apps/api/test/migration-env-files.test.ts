@@ -7,12 +7,12 @@ import { migrateDatabase } from "../src/db/client";
 
 const MIGRATIONS = path.resolve(__dirname, "../drizzle");
 
-it("migration 0008_env_files keeps variables, versions and the deployments that point to them", () => {
+it("migration 0009_env_files keeps variables, versions and the deployments that point to them", () => {
   const old = fs.mkdtempSync(path.join(os.tmpdir(), "panel-mig-"));
   fs.cpSync(MIGRATIONS, old, { recursive: true });
   const file = path.join(old, "meta/_journal.json");
   const journal = JSON.parse(fs.readFileSync(file, "utf8")) as { entries: unknown[] };
-  fs.writeFileSync(file, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 8) }));
+  fs.writeFileSync(file, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 9) }));
 
   const conn = new Database(":memory:");
   conn.pragma("foreign_keys = ON");

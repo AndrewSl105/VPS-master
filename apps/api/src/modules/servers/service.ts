@@ -24,7 +24,7 @@ import { agentHub } from "../../nodes/agent/hub";
 import { bundledAgentVersion } from "../agents/routes";
 import { reprovisionPending } from "./reprovision";
 import { addAuthorizedKey, forgetOnboarding, onboardingJob, removeAuthorizedKey, startOnboarding } from "./onboarding";
-import { sameMachineAs, sameMachineMessage } from "./same-machine";
+import { sameMachineAs } from "./same-machine";
 import { NODE_CADDY_ADMIN_DIR, NODE_DATA_DIR, NODE_STACK_PROJECT, nodeDirs } from "./stack";
 
 /** Writes the audit entry (session user or API token). Never receives secrets. */
@@ -95,8 +95,7 @@ export function addServer(input: unknown, actor: ServerActor, log?: FastifyBaseL
     .all()
     .find((s) => s.host?.toLowerCase() === body.host.toLowerCase() && (s.port ?? 22) === body.port);
   if (dup) throw new HttpError(409, "exists", `This server is already added as "${dup.name}"`);
-  const twin = sameMachineAs({ host: body.host });
-  if (twin.length) throw new HttpError(409, "same_machine", sameMachineMessage(twin));
+  // The same address alone proves nothing (NAT, port forwards): onboarding compares the SSH host key.
   let name = body.name ?? body.host;
   if (!nameFree(name)) {
     if (body.name) throw new HttpError(409, "exists", `A server named "${name}" already exists`);
@@ -238,7 +237,8 @@ export async function removeServer(serverId: string, input: unknown, actor: Serv
       throw new HttpError(
         409,
         "shared_node_stack",
-        `"Stop and delete" would also take down ${twin.map((s) => `"${s.name}"`).join(", ")}: it is the same machine and uses the same Caddy and ${row.dataDir}. Choose "Only detach".`,
+        `${twin.map((s) => `"${s.name}"`).join(", ")} has the same address or SSH host key: it is likely this same machine, using the same Caddy and ${row.dataDir}, and "Stop and delete" would take it down too. ` +
+          `Choose "Only detach". (If they are different machines behind one NAT, detach and stop the node stack on this one by hand.)`,
       );
     }
   }
