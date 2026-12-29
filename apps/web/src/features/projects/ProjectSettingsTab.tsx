@@ -135,7 +135,7 @@ export function ProjectSettingsTab() {
       <SnapshotSetting projectId={project.id} />
 
       <Section title="Danger zone">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-[1.5px] border-danger/40 px-4 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-4 border border-danger/40 px-4 py-4">
           <div>
             <div className="text-sm font-medium">Delete project</div>
             <div className="text-[13px] text-muted">Stops and removes its containers and the cached repository. Optionally volumes and images.</div>

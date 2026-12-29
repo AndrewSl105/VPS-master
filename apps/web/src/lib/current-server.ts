@@ -1,58 +1,61 @@
-import { useEffect, useSyncExternalStore } from "react";
 import { useLocation } from "react-router";
 import type { ServerDto } from "@panel/shared";
+import { useOverview } from "../api/hooks";
 import { useServers } from "../api/servers";
 
-const KEY = "panel.server";
-
-function stored(): string {
-  try {
-    return localStorage.getItem(KEY) || "local";
-  } catch {
-    return "local";
-  }
-}
-
-// One shared value for every component (sidebar links, switcher, terminal page).
-let current = stored();
-const listeners = new Set<() => void>();
-function store(id: string) {
-  if (id === current) return;
-  current = id;
-  try {
-    localStorage.setItem(KEY, id);
-  } catch {
-    /* private mode etc. */
-  }
-  for (const fn of listeners) fn();
-}
-const subscribe = (fn: () => void) => {
-  listeners.add(fn);
-  return () => listeners.delete(fn);
-};
-
-/** /servers/:id/… in the URL wins; otherwise the last server picked (localStorage), else local. */
+/** /servers/:id/… → id (not /servers/new). */
 export function serverIdFromPath(pathname: string): string | null {
   const m = /^\/servers\/([^/]+)/.exec(pathname);
   return m && m[1] !== "new" ? decodeURIComponent(m[1]!) : null;
 }
 
-/** The server the sidebar's Docker / Server sections act on. */
-export function useCurrentServer(): { id: string; server: ServerDto | undefined; servers: ServerDto[]; select: (id: string) => void } {
-  const { pathname } = useLocation();
-  const { data } = useServers();
-  const picked = useSyncExternalStore(subscribe, () => current);
-  const fromPath = serverIdFromPath(pathname);
-  useEffect(() => {
-    if (fromPath) store(fromPath);
-  }, [fromPath]);
+/** /projects/:slug/… → slug (not /projects/new). */
+export function projectSlugFromPath(pathname: string): string | null {
+  const m = /^\/projects\/([^/]+)/.exec(pathname);
+  return m && m[1] !== "new" ? decodeURIComponent(m[1]!) : null;
+}
+
+/** Docker and metrics pages exist only once the server is set up. */
+export const isProvisioned = (s: ServerDto) => s.transport === "local" || (!!s.dockerVersion && s.status !== "onboarding");
+
+/** Where picking a server leads: the same page of that server when on a server page, else its overview. */
+export function switchServerPath(pathname: string, id: string): string {
+  const base = `/servers/${encodeURIComponent(id)}`;
+  const page = /^\/servers\/[^/]+\/([^/]+)/.exec(pathname)?.[1];
+  return page && serverIdFromPath(pathname) ? `${base}/${page}` : base;
+}
+
+export const newProjectPath = (serverId: string | null) => (serverId ? `/projects/new?server=${encodeURIComponent(serverId)}` : "/projects/new");
+
+export interface ActiveServer {
+  /** null: no server is active (home, settings and other panel-wide pages). */
+  id: string | null;
+  server: ServerDto | undefined;
+  servers: ServerDto[];
+  /** The URL points at a server or project that is still loading. */
+  resolving: boolean;
+}
+
+/**
+ * The active server. The URL is the only source: a server's own pages, or a project (the server it runs on).
+ * Nothing is remembered between pages, so what the header shows is always what the page acts on.
+ */
+export function useActiveServer(): ActiveServer {
+  const { pathname, search } = useLocation();
+  const { data, isPending } = useServers();
+  const overview = useOverview();
   const servers = data ?? [];
-  let id = fromPath ?? picked;
-  if (data && !servers.some((s) => s.id === id)) id = "local"; // removed server
+  const slug = projectSlugFromPath(pathname);
+  const wanted = slug
+    ? (overview.data?.projects.find((p) => p.slug === slug || p.id === slug)?.serverId ?? null)
+    : pathname === "/projects/new"
+      ? new URLSearchParams(search).get("server")
+      : serverIdFromPath(pathname);
+  const server = servers.find((s) => s.id === wanted);
   return {
-    id,
-    server: servers.find((s) => s.id === id),
+    id: server?.id ?? null,
+    server,
     servers,
-    select: store,
+    resolving: slug ? overview.isPending || (!!wanted && isPending) : !!wanted && isPending,
   };
 }

@@ -35,11 +35,11 @@ function H1({ children }: { children: ReactNode }) {
   return <h1 className="text-[40px] leading-tight font-semibold tracking-[-0.02em]">{children}</h1>;
 }
 
-const selectClass = "h-9 border-[1.5px] border-line-soft bg-bg px-2 text-sm focus:border-accent focus:outline-none";
+const selectClass = "h-9 border border-line-soft bg-bg px-2 text-sm focus:border-accent focus:outline-none";
 
 function SearchBox({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
   return (
-    <div className="flex h-9 w-[320px] max-w-full items-center gap-2 border-[1.5px] border-line-soft px-2.5 focus-within:border-accent">
+    <div className="flex h-9 w-[320px] max-w-full items-center gap-2 border border-line-soft px-2.5 focus-within:border-accent">
       <Icon name="search" size={14} className="text-muted" />
       <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} aria-label={placeholder} className="min-w-0 flex-1 bg-transparent text-sm outline-none" />
     </div>

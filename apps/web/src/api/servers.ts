@@ -11,7 +11,10 @@ export function useServers() {
 }
 
 export function useServer(id: string | undefined) {
+  const qc = useQueryClient();
   return useQuery({
+    // Switching servers shows the list's copy at once: no skeleton, and open terminals stay mounted.
+    placeholderData: () => qc.getQueryData<ServerDto[]>(["servers"])?.find((s) => s.id === id),
     queryKey: ["servers", id],
     queryFn: () => api<ServerDto>(`/servers/${enc(id!)}`),
     enabled: !!id,

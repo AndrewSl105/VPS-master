@@ -74,7 +74,7 @@ export function EnvFileSetup({ projectId, file }: { projectId: string; file: Env
   const { toast } = useToast();
   const missing = file.state === "missing";
   return (
-    <div className="border-[1.5px] border-dashed border-line-soft px-6 py-10">
+    <div className="border border-dashed border-line-soft px-6 py-10">
       <p className="font-medium">
         {missing ? "This file is not on the server" : "This file is on the server, but the panel does not manage it"}
       </p>

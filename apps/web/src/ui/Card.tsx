@@ -10,7 +10,7 @@ export function Card({
 }: { interactive?: boolean } & HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn("border-strong bg-bg", interactive && "transition-shadow hover:shadow-hard", className)}
+      className={cn("border-strong bg-bg", interactive && "card-hover", className)}
       {...rest}
     />
   );
@@ -20,14 +20,14 @@ export function LinkCard({ to, className, children }: { to: string; className?: 
   return (
     <Link
       to={to}
-      className={cn("block border-strong bg-bg text-fg no-underline transition-shadow hover:shadow-hard", className)}
+      className={cn("block border-strong bg-bg text-fg no-underline card-hover", className)}
     >
       {children}
     </Link>
   );
 }
 
-/** "Create" affordance: dashed 1.5px frame with a centered plus. */
+/** "Create" affordance: dashed frame with a centered plus. */
 export function CreateCard({
   title,
   hint,
@@ -44,7 +44,7 @@ export function CreateCard({
       type="button"
       onClick={onClick}
       className={cn(
-        "flex min-h-[150px] w-full cursor-pointer flex-col items-center justify-center gap-2 border-[1.5px] border-dashed border-line bg-bg p-5 text-fg transition-colors hover:bg-subtle",
+        "flex min-h-[150px] w-full cursor-pointer flex-col items-center justify-center gap-2 border border-dashed border-line bg-bg p-5 text-fg transition-colors hover:bg-subtle",
         className,
       )}
     >

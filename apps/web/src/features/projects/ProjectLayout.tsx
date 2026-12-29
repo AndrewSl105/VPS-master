@@ -5,7 +5,7 @@ import type { ApiError } from "../../api/client";
 import { useDeploy, useProject, useProjectAction } from "../../api/hooks";
 import { ServerScope } from "../../api/server-scope";
 import { useServers } from "../../api/servers";
-import { StatusDot } from "../../layout/Sidebar";
+import { StatusDot } from "../../ui/StatusDot";
 import { formatRelative } from "../../lib/format";
 import { SplitButton } from "../../ui/Controls";
 import { Callout, Skeleton } from "../../ui/Feedback";
@@ -104,7 +104,7 @@ export function ProjectLayout() {
             {server && showServer && (
               <Link
                 to={`/servers/${server.id}`}
-                className="inline-flex h-6 items-center gap-1.5 rounded-xs border-[1.5px] border-line-soft px-2 text-xs text-fg no-underline hover:border-line"
+                className="inline-flex h-6 items-center gap-1.5 rounded-xs border border-line-soft px-2 text-xs text-fg no-underline hover:border-line-strong"
                 title={`Runs on ${server.name}`}
               >
                 <StatusDot status={server.status} />

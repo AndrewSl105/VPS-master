@@ -64,6 +64,8 @@ export interface ProjectSummary {
   id: string;
   name: string;
   slug: string;
+  /** Server the project runs on ("local" = the panel's own machine). */
+  serverId: string;
   health: ProjectHealth;
   servicesRunning: number;
   servicesTotal: number;
@@ -75,8 +77,6 @@ export interface ProjectSummary {
 }
 
 export interface ProjectDto extends ProjectSummary {
-  /** Server the project runs on ("local" = the panel's own machine). */
-  serverId: string;
   repoUrl: string;
   repoWebUrl: string | null;
   composePath: string;

@@ -2,7 +2,7 @@ export function Sparkline({
   values,
   width = 120,
   height = 24,
-  stroke = "var(--line)",
+  stroke = "var(--ink)",
   min,
   max,
   className,
@@ -39,7 +39,7 @@ export function Sparkline({
       className={className}
       aria-hidden="true"
     >
-      <polyline fill="none" stroke={stroke} strokeWidth={1.5} vectorEffect="non-scaling-stroke" points={points} />
+      <polyline fill="none" stroke={stroke} strokeWidth={1.25} vectorEffect="non-scaling-stroke" points={points} />
     </svg>
   );
 }

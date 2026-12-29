@@ -23,7 +23,7 @@ export function InspectPanel({ containerId }: { containerId: string }) {
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-3 border-b border-line-soft px-5 py-3 text-[13px]">
-        <div className="flex h-8 flex-1 items-center gap-2 border-[1.5px] border-line-soft px-2.5 focus-within:border-accent">
+        <div className="flex h-8 flex-1 items-center gap-2 border border-line-soft px-2.5 focus-within:border-accent">
           <Icon name="search" size={14} className="text-muted" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search keys and values" aria-label="Search JSON" className="flex-1 bg-transparent outline-none" />
           {q && <span className="font-mono text-xs text-muted">{matches} lines</span>}

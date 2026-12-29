@@ -239,7 +239,7 @@ function EnvDraftEditor({ scope, data, projectSlug, onDirtyChange }: EnvEditorPr
 
       {changes > 0 && (
         <div className="sticky bottom-4 z-30 mt-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-strong bg-bg px-5 py-3 shadow-hard">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-strong bg-bg px-5 py-3 shadow-pop">
             <span className="text-sm">
               <span className="font-mono font-medium tnum">{changes}</span> unsaved {changes === 1 ? "change" : "changes"}
               {(issues.length > 0 || rawInvalid) && <span className="ml-2 text-danger">· fix errors to save</span>}
@@ -530,7 +530,7 @@ function EditableCell({
           aria-invalid={!!error}
           spellCheck={false}
           className={cn(
-            "h-8 w-full rounded-xs border-[1.5px] border-accent bg-bg px-2 text-[13px] outline-none",
+            "h-8 w-full rounded-xs border border-accent bg-bg px-2 text-[13px] outline-none",
             mono && "font-mono",
           )}
         />
@@ -549,7 +549,7 @@ function EditableCell({
           "flex h-8 w-full cursor-text items-center rounded-xs px-2 text-left text-[13px] hover:bg-hover disabled:cursor-default disabled:hover:bg-transparent",
           mono && "font-mono",
           strike && "line-through",
-          error && "outline outline-[1.5px] outline-danger",
+          error && "outline outline-danger",
         )}
       >
         <span className={cn("truncate whitespace-pre", !(display ?? value) && "text-muted", loading && "opacity-50")}>
@@ -604,7 +604,7 @@ function GroupPicker({ all, selected, onChange }: { all: { id: string; name: str
               onCheckedChange={(c) => onChange(c ? [...selected, g.id] : selected.filter((x) => x !== g.id))}
               className={menuItemClass}
             >
-              <span className="inline-flex size-4 items-center justify-center border-[1.5px] border-line">
+              <span className="inline-flex size-4 items-center justify-center border border-fg">
                 <DropdownMenu.ItemIndicator>
                   <Icon name="check" size={12} />
                 </DropdownMenu.ItemIndicator>
@@ -627,7 +627,7 @@ function GroupPicker({ all, selected, onChange }: { all: { id: string; name: str
 
 function KeysIllustration(): ReactNode {
   return (
-    <svg width="120" height="72" viewBox="0 0 120 72" fill="none" stroke="var(--line)" strokeWidth="1.5" aria-hidden="true">
+    <svg width="120" height="72" viewBox="0 0 120 72" fill="none" stroke="var(--ink)" strokeWidth="1" aria-hidden="true">
       <rect x="10" y="10" width="100" height="14" />
       <rect x="10" y="30" width="100" height="14" />
       <rect x="10" y="50" width="100" height="14" strokeDasharray="4 3" />

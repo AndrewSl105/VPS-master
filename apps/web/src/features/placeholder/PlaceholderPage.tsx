@@ -1,11 +1,11 @@
 import { Link, useLocation } from "react-router";
-import { ALL_NAV_ITEMS } from "../../layout/nav";
+import { GLOBAL_NAV_ITEMS } from "../../layout/nav";
 import { buttonClass } from "../../ui/Button";
 import { EmptyState } from "../../ui/Feedback";
 
 export function PlaceholderPage() {
   const { pathname } = useLocation();
-  const item = ALL_NAV_ITEMS.find((i) => pathname === i.to || pathname.startsWith(`${i.to}/`));
+  const item = GLOBAL_NAV_ITEMS.find((i) => pathname === i.to || pathname.startsWith(`${i.to}/`));
   if (!item) return <NotFoundPage />;
   return (
     <>

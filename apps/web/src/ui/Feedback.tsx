@@ -16,7 +16,7 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center gap-4 border-[1.5px] border-dashed border-line-soft px-6 py-14 text-center">
+    <div className="flex flex-col items-center gap-4 border border-dashed border-line-soft px-6 py-14 text-center">
       {illustration ?? <BoxesIllustration />}
       <p className="max-w-md text-muted">{title}</p>
       {action}
@@ -26,7 +26,7 @@ export function EmptyState({
 
 export function BoxesIllustration() {
   return (
-    <svg width="120" height="72" viewBox="0 0 120 72" fill="none" stroke="var(--line)" strokeWidth="1.5" aria-hidden="true">
+    <svg width="120" height="72" viewBox="0 0 120 72" fill="none" stroke="var(--ink)" strokeWidth="1" aria-hidden="true">
       <rect x="8" y="28" width="32" height="32" />
       <rect x="44" y="12" width="32" height="48" />
       <rect x="80" y="36" width="32" height="24" strokeDasharray="4 3" />

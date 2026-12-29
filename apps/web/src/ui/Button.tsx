@@ -9,7 +9,7 @@ const VARIANTS: Record<Variant, string> = {
   primary: "bg-fg text-bg border-strong hover:bg-accent hover:border-accent",
   secondary: "bg-bg text-fg border-strong hover:bg-hover",
   ghost: "bg-transparent text-fg border border-transparent hover:bg-hover",
-  danger: "bg-danger text-white border-[1.5px] border-danger hover:bg-danger-hover hover:border-danger-hover",
+  danger: "bg-danger text-white border border-danger hover:bg-danger-hover hover:border-danger-hover",
 };
 const SIZES: Record<Size, string> = {
   sm: "h-8 px-3 text-[13px] gap-1.5",
@@ -71,7 +71,7 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cn(
-        "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center border border-line-soft bg-bg transition-colors hover:border-line",
+        "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center border border-line-soft bg-bg transition-colors hover:border-line-strong",
         className,
       )}
       {...rest}

@@ -1,5 +1,6 @@
-import { useCurrentServer } from "../../lib/current-server";
-import { useEffect, useMemo, useState } from "react";
+import { useServerId } from "../../api/server-scope";
+import { useServers } from "../../api/servers";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useContainers, useGeneralSettings, useSudo } from "../../api/hooks";
@@ -67,15 +68,19 @@ export function TerminalPage() {
   const hostEnabled = !!settings.data?.hostTerminalEnabled;
   const ctrEnabled = !!settings.data?.terminalEnabled;
 
-  // Sessions open on the server picked in the sidebar; each tab remembers its server.
-  const cur = useCurrentServer();
-  const many = cur.servers.length > 1;
+  // New sessions open on the active server; open tabs keep theirs when another server is picked.
+  const serverId = useServerId();
+  const servers = useServers();
+  const many = (servers.data?.length ?? 0) > 1;
+  const nameOf = (id: string | undefined) => servers.data?.find((s) => s.id === (id ?? "local"))?.name ?? "server";
+  // A tab of another server says which one, so a shell is never mistaken for the active server's.
+  const tabLabel = (s: Session) => (s.target.kind === "container" && s.target.serverId !== serverId ? `${nameOf(s.target.serverId)}: ${s.label}` : s.label);
   const add = (target: TerminalTarget, label: string) => {
     const s: Session = { id: nextId++, label, target, status: "connecting" };
     setSessions((xs) => [...xs, s]);
     setActiveId(s.id);
   };
-  const openHost = () => gate.request(() => add({ kind: "host", serverId: cur.id }, many ? (cur.server?.name ?? "server") : "server"));
+  const openHost = () => gate.request(() => add({ kind: "host", serverId }, many ? nameOf(serverId) : "server"));
   const close = (id: number) =>
     setSessions((xs) => {
       const rest = xs.filter((s) => s.id !== id);
@@ -83,16 +88,27 @@ export function TerminalPage() {
       return rest;
     });
 
-  // Deep link: /terminal?container=<id> or ?target=host (from the palette / container menu).
+  // Deep link: …/terminal?container=<id> or ?target=host (from the palette / container menu).
+  // The effect can run again before the URL is cleaned: one link opens one session.
+  const handled = useRef<string | null>(null);
   useEffect(() => {
     const cid = params.get("container");
     const target = params.get("target");
-    if (!cid && target !== "host") return;
+    if (!cid && target !== "host") {
+      handled.current = null;
+      return;
+    }
+    const link = `${serverId} ${params}`;
+    if (handled.current === link) return;
     if (cid) {
       const c = (containers.data ?? []).find((x) => x.id === cid || x.name === cid);
       if (!c) return;
-      add({ kind: "container", containerId: c.id, serverId: cur.id }, c.service ? `${c.composeProject}/${c.service}` : c.name);
-    } else openHost();
+      handled.current = link;
+      add({ kind: "container", containerId: c.id, serverId }, c.service ? `${c.composeProject}/${c.service}` : c.name);
+    } else {
+      handled.current = link;
+      openHost();
+    }
     setParams({}, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params, containers.data]);
@@ -121,7 +137,7 @@ export function TerminalPage() {
               <DropdownMenu.Item
                 key={c.id}
                 className={menuItemClass}
-                onSelect={() => add({ kind: "container", containerId: c.id, serverId: cur.id }, c.service ? `${c.composeProject}/${c.service}` : c.name)}
+                onSelect={() => add({ kind: "container", containerId: c.id, serverId }, c.service ? `${c.composeProject}/${c.service}` : c.name)}
               >
                 <Icon name="box" size={14} />
                 <span className="truncate font-mono text-[13px]">{c.name}</span>
@@ -137,7 +153,7 @@ export function TerminalPage() {
     <>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[40px] leading-tight font-semibold tracking-[-0.02em]">Terminal</h1>
+          <h2 className="text-[22px] font-semibold">Terminal</h2>
           <p className="mt-2 text-muted">Shells on this server and inside containers. Every session is recorded in the audit log.</p>
         </div>
         {newMenu}
@@ -146,7 +162,7 @@ export function TerminalPage() {
       {sessions.length === 0 ? (
         <div className="mt-8">
           <EmptyState
-            illustration={<Icon name="terminal" size={48} />}
+            illustration={<Icon name="terminal" size={48} strokeWidth={0.6} />}
             title={
               hostEnabled || ctrEnabled
                 ? "No open sessions. Start a shell on the server or inside a running container."
@@ -167,7 +183,7 @@ export function TerminalPage() {
         </div>
       ) : (
         <div className="mt-6 border-strong">
-          <div className="flex items-stretch overflow-x-auto border-b-[1.5px] border-line bg-subtle" role="tablist" aria-label="Sessions">
+          <div className="flex items-stretch overflow-x-auto border-b border-line bg-subtle" role="tablist" aria-label="Sessions">
             {sessions.map((s) => (
               <div
                 key={s.id}
@@ -184,7 +200,7 @@ export function TerminalPage() {
                     aria-label={s.status}
                   />
                   {s.target.kind === "host" && <Icon name="shield" size={12} />}
-                  {s.label}
+                  {tabLabel(s)}
                 </button>
                 <button
                   type="button"

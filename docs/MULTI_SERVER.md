@@ -91,9 +91,12 @@
 
 ## UI
 
-- **Servers**: список, майстер «Add server», сторінка сервера (Overview, Containers, Images, Volumes, Networks, Disk, Metrics, Cleanup, Terminal, Settings).
-- **Перемикач сервера** в сайдбарі задає, з яким сервером працюють Docker-сторінки, Metrics, Cleanup і Terminal. Вибір зберігається в URL (`/servers/:id/…`) і в localStorage. Старі URL (`/containers`, `/metrics` …) відкривають сторінки сервера `local`.
-- Проєкт показує бейдж свого сервера і банер, якщо сервер недоступний. Overview має блок Servers. У Topbar з'являються алерти `server_offline` і бейдж «host key changed». Command palette має пункти «Go to server», «Shell on server», «Add server».
+- **Home (`/`)**: усі сервери й усі проєкти разом, з підписом сервера на картці проєкту. Активного сервера тут немає, у сайдбарі лише загальні сторінки панелі: Home, Servers, Environment Groups, Settings.
+- **Активний сервер** визначає тільки URL: `/servers/:id/…`, `/projects/:slug/…` (сервер проєкту) або `/projects/new?server=:id`. У localStorage нічого не зберігається (`lib/current-server.ts`).
+- **Вибір сервера**: картка на Home або кнопка в Topbar, яка відкриває панель із картками. На сторінці сервера перемикання зберігає розділ (Containers → Containers).
+- **Меню сервера** в сайдбарі з'являється, лише коли сервер активний: Overview, його проєкти, Docker, Metrics, Cleanup, Terminal, Server settings. Відкриті термінали переживають перемикання.
+- Старі URL (`/containers`, `/metrics`, `/terminal` …) відкривають сторінки сервера `local`.
+- Проєкт показує бейдж свого сервера і банер, якщо сервер недоступний. У Topbar з'являються алерти `server_offline` і бейдж «host key changed». Command palette має пункти «Go to server», «Shell on server», «Add server».
 
 ## Шар `apps/api/src/nodes/`
 

@@ -53,7 +53,7 @@ export function LogsPanel({ containerId, name }: { containerId: string; name: st
   return (
     <div className="flex h-full flex-col">
       <div className="flex flex-wrap items-center gap-3 border-b border-line-soft px-5 py-3 text-[13px]">
-        <div className="flex h-8 min-w-[200px] flex-1 items-center gap-2 border-[1.5px] border-line-soft px-2.5 focus-within:border-accent">
+        <div className="flex h-8 min-w-[200px] flex-1 items-center gap-2 border border-line-soft px-2.5 focus-within:border-accent">
           <Icon name="search" size={14} className="text-muted" />
           <input
             value={query}
@@ -73,7 +73,7 @@ export function LogsPanel({ containerId, name }: { containerId: string; name: st
           <select
             value={tail}
             onChange={(e) => setTail(Number(e.target.value))}
-            className="h-8 border-[1.5px] border-line-soft bg-bg px-1.5 font-mono text-xs"
+            className="h-8 border border-line-soft bg-bg px-1.5 font-mono text-xs"
             aria-label="Lines to load"
           >
             {[100, 500, 2000].map((n) => (

@@ -10,8 +10,11 @@
   --fg: #0a0a0a;
   --fg-muted: #6b6b6b;
   --fg-faint: #a3a3a3; /* decorative / disabled only: fails AA as text */
-  --line: #0a0a0a;
-  --line-soft: #e5e5e5;
+  /* Hairlines are translucent ink, so they sit softly on any background. */
+  --line: rgb(10 10 10 / 0.18);
+  --line-soft: rgb(10 10 10 / 0.1);
+  --line-strong: rgb(10 10 10 / 0.36); /* hover */
+  --ink: rgb(10 10 10 / 0.72); /* sparklines, illustrations */
   --accent: #6d28d9;
   --accent-hover: #5b21b6;
   --accent-soft: #f3eefc;
@@ -34,8 +37,8 @@
   --series-6: #008a17;
   --series-7: #6a4ce2;
   --series-8: #ec4647;
-  --grid: #e5e5e5;
-  --stroke: 1.5px;
+  --grid: #ededed;
+  --stroke: 1px;
   --duration: 120ms;
 }
 
@@ -48,6 +51,7 @@
   --color-faint: var(--fg-faint);
   --color-line: var(--line);
   --color-line-soft: var(--line-soft);
+  --color-line-strong: var(--line-strong);
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
   --color-accent-soft: var(--accent-soft);
@@ -63,7 +67,8 @@
   --color-danger-hover: var(--danger-hover);
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --shadow-hard: 4px 4px 0 var(--line);
+  /* pop: menus, dialogs, floating bars. */
+  --shadow-pop: 0 2px 6px rgb(10 10 10 / 0.05), 0 12px 32px rgb(10 10 10 / 0.1);
   --default-transition-duration: var(--duration);
 }
 
@@ -75,6 +80,20 @@
 
 @utility border-strong {
   border: var(--stroke) solid var(--line);
+}
+/* Clickable card: a soft even shadow and a faint accent tint. */
+@utility card-hover {
+  transition:
+    box-shadow 180ms ease,
+    border-color 180ms ease,
+    background-color 180ms ease;
+  &:hover {
+    border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+    background-color: color-mix(in srgb, var(--accent-soft) 28%, var(--bg));
+    box-shadow:
+      0 1px 2px rgb(10 10 10 / 0.04),
+      0 6px 20px rgb(10 10 10 / 0.07);
+  }
 }
 @utility tnum {
   font-variant-numeric: tabular-nums;

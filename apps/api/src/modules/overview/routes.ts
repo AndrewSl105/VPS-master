@@ -56,6 +56,7 @@ export async function overviewRoutes(app: FastifyInstance) {
         id: p.id,
         name: p.name,
         slug: p.slug,
+        serverId: p.serverId,
         health: p.health,
         servicesRunning: p.servicesRunning,
         servicesTotal: p.servicesTotal,

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — Active server and a lighter look
+
+- **One active server, always visible in the header.** The button next to the logo opens a panel of server cards; everything below then belongs to the picked server. Switching keeps the section you are in. Opening a project makes its server active.
+- **Home shows everything**: all servers and all projects, each project labelled with its server. The panel's own metrics moved to its server page; warnings about open ports are now listed for every online server.
+- **The detailed menu appears only with an active server** (overview, its projects, Docker, metrics, cleanup, terminal, server settings) and replaces the tabs on server pages. Elsewhere the menu holds panel-wide pages.
+- The active server comes from the URL and is no longer remembered in the browser. `/terminal` now opens the local server's terminal; each server has its own at `/servers/:id/terminal`, with container shells.
+- **New** on a server page preselects that server for the project.
+- Thinner translucent lines, lighter icons, and a soft shadow with a faint tint on card hover instead of the hard offset one.
+
 ## Unreleased — Several env files per project
 
 - **The Environment tab shows every env file the compose file names** (`env_file:`), not only the main `.env`: which are on the server, which are missing, and which services use them. Paths built from variables (`./app/.env.${STAGE}`) are resolved.

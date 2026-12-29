@@ -28,11 +28,11 @@ function errorFromApi(err: ApiError): Errors {
 function AuthLayout({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {
   return (
     <div className="flex min-h-screen flex-col bg-subtle">
-      <header className="flex h-16 items-center gap-2.5 border-b-[1.5px] border-line bg-bg px-5 text-base font-semibold">
+      <header className="flex h-16 items-center gap-2.5 border-b border-line bg-bg px-5 text-base font-semibold">
         <Logo /> VPS master
       </header>
       <main className="flex flex-1 items-start justify-center px-4 py-12 sm:items-center">
-        <div className="w-full max-w-[420px] border-strong bg-bg p-8 shadow-hard">
+        <div className="w-full max-w-[420px] border-strong bg-bg p-8 shadow-pop">
           <h1 className="text-[32px] leading-tight font-semibold tracking-[-0.02em]">{title}</h1>
           <p className="mt-2 text-muted">{subtitle}</p>
           <div className="mt-7">{children}</div>
@@ -218,9 +218,9 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   if (me.isPending) {
     return (
       <div className="flex min-h-screen flex-col">
-        <div className="h-16 border-b-[1.5px] border-line" />
+        <div className="h-16 border-b border-line" />
         <div className="flex flex-1">
-          <div className="hidden w-[280px] border-r-[1.5px] border-line bg-subtle nav:block" />
+          <div className="hidden w-[280px] border-r border-line bg-subtle nav:block" />
           <div className="flex-1 space-y-6 p-12">
             <Skeleton className="h-12 w-64" />
             <Skeleton className="h-40" />

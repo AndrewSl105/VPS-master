@@ -122,7 +122,7 @@ const fromDomain = (d: DomainDto): FormState => ({
 });
 
 const num = (v: string) => (v.trim() === "" ? null : Number(v));
-const selectClass = "h-10 w-full rounded-xs border-[1.5px] border-line-soft bg-bg px-3 text-sm focus:border-accent focus:outline-none";
+const selectClass = "h-10 w-full rounded-xs border border-line-soft bg-bg px-3 text-sm focus:border-accent focus:outline-none";
 
 function DomainDialog({ projectId, editing, open, onOpenChange }: { projectId: string; editing: DomainDto | null; open: boolean; onOpenChange: (o: boolean) => void }) {
   const services = useComposeServices(projectId);

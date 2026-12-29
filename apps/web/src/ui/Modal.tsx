@@ -23,7 +23,7 @@ export function Modal({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-fg/30" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 border-strong bg-bg shadow-hard focus:outline-none">
+        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 border-strong bg-bg shadow-pop focus:outline-none">
           <div className="flex items-start justify-between gap-4 border-b border-line-soft px-6 py-5">
             <div>
               <Dialog.Title className="text-lg font-semibold">{title}</Dialog.Title>

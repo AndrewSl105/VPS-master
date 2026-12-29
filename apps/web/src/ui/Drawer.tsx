@@ -24,10 +24,10 @@ export function Drawer({
         <Dialog.Overlay className="fixed inset-0 z-40 bg-fg/20" />
         <Dialog.Content
           style={{ width }}
-          className="fixed top-0 right-0 bottom-0 z-50 flex flex-col border-l-[1.5px] border-line bg-bg focus:outline-none"
+          className="fixed top-0 right-0 bottom-0 z-50 flex flex-col border-l border-line bg-bg focus:outline-none"
           aria-describedby={undefined}
         >
-          <div className="flex items-start justify-between gap-4 border-b-[1.5px] border-line px-5 py-4">
+          <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
             <div className="min-w-0">
               <Dialog.Title className="truncate text-lg font-semibold">{title}</Dialog.Title>
               {subtitle && <div className="mt-0.5 truncate font-mono text-xs text-muted">{subtitle}</div>}

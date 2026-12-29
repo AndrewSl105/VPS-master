@@ -152,8 +152,8 @@ function ServiceChips({
   const visible = services.filter((s) => !s.init || showInit || s.name === selected);
   const chip = (active: boolean) =>
     cn(
-      "inline-flex h-9 cursor-pointer items-center gap-2 border-[1.5px] px-3 text-[13px] font-medium",
-      active ? "border-line bg-fg text-bg" : "border-line-soft hover:border-line",
+      "inline-flex h-9 cursor-pointer items-center gap-2 border px-3 text-[13px] font-medium",
+      active ? "border-line bg-fg text-bg" : "border-line-soft hover:border-line-strong",
     );
 
   return (
@@ -212,7 +212,7 @@ function ServiceChips({
           type="button"
           aria-expanded={showInit}
           onClick={() => setShowInit((v) => !v)}
-          className="inline-flex h-9 cursor-pointer items-center gap-1.5 border-[1.5px] border-dashed border-[#d4d4d4] px-3 text-[13px] text-muted hover:border-line hover:text-fg"
+          className="inline-flex h-9 cursor-pointer items-center gap-1.5 border border-dashed border-[#d4d4d4] px-3 text-[13px] text-muted hover:border-line-strong hover:text-fg"
         >
           {showInit ? "Hide exited (init)" : `+${init.length} exited (init)`}
         </button>

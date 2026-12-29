@@ -203,7 +203,7 @@ function CreateTokenDialog({ open, onOpenChange, onCreated }: { open: boolean; o
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-1.5 text-[13px] font-medium">Scope</legend>
           {SCOPES.map((s) => (
-            <label key={s.value} className={cn("flex cursor-pointer gap-3 border-[1.5px] p-3", scope === s.value ? "border-line bg-subtle" : "border-line-soft")}>
+            <label key={s.value} className={cn("flex cursor-pointer gap-3 border p-3", scope === s.value ? "border-fg bg-subtle" : "border-line-soft")}>
               <input type="radio" name="scope" className="mt-0.5 accent-[var(--fg)]" checked={scope === s.value} onChange={() => setScope(s.value)} />
               <span>
                 <span className="text-sm font-medium">{s.label}</span>

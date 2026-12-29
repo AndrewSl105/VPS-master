@@ -70,7 +70,7 @@ function StepIcon({ state }: { state: StepState["state"] }) {
   if (state === "ok") return <Icon name="check" size={14} className="text-live-fg" />;
   if (state === "failed") return <Icon name="x" size={14} className="text-failed-fg" />;
   if (state === "running") return <span className="inline-block size-3 animate-pulse bg-building-fg" aria-label="running" />;
-  return <span className="inline-block size-3 border-[1.5px] border-line-soft" aria-hidden />;
+  return <span className="inline-block size-3 border border-line-soft" aria-hidden />;
 }
 
 const time = (t: number) => new Date(t).toLocaleTimeString([], { hour12: false });
@@ -108,7 +108,7 @@ export function DeployLogView({ events, filename }: { events: DeployLogEvent[]; 
 
   return (
     <div className="border-strong">
-      <div className="flex items-center justify-between gap-3 border-b-[1.5px] border-line bg-subtle px-4 py-2">
+      <div className="flex items-center justify-between gap-3 border-b border-line bg-subtle px-4 py-2">
         <span className="label-mono">Log · {events.filter((e) => e.type === "line").length} lines</span>
         <div className="flex items-center gap-4 text-[13px]">
           <label className="flex cursor-pointer items-center gap-1.5">

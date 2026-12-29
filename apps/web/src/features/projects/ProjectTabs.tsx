@@ -38,7 +38,7 @@ export function ProjectOverviewTab() {
           }
         >
           {d ? (
-            <Link to={`${base}/deploys/${d.id}`} className="block border-strong p-5 text-fg no-underline transition-shadow hover:shadow-hard">
+            <Link to={`${base}/deploys/${d.id}`} className="block border-strong p-5 text-fg no-underline card-hover">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <DeployStatusBadge deployment={d} />
                 <span className="font-mono text-xs text-muted">

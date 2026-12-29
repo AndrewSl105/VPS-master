@@ -1,3 +1,4 @@
+import type { ProjectSummary } from "@panel/shared";
 import type { IconName } from "../ui/Icon";
 
 export interface NavItem {
@@ -13,20 +14,40 @@ export interface NavSection {
   items: NavItem[];
 }
 
-/** Sidebar sections. Docker and Server pages act on `serverId` (the server switcher). */
-export function navFor(serverId: string): NavSection[] {
+/** Menu while no server is active: panel-wide pages only. */
+export const GLOBAL_NAV: NavSection[] = [
+  {
+    items: [
+      { to: "/", label: "Home", icon: "home" },
+      { to: "/servers", label: "Servers", icon: "server" },
+      { to: "/env-groups", label: "Environment Groups", icon: "layers" },
+    ],
+  },
+  {
+    section: "Settings",
+    items: [
+      { to: "/settings/github", label: "GitHub", icon: "git" },
+      { to: "/settings/domains", label: "Domains", icon: "globe" },
+      { to: "/settings/backups", label: "Backups", icon: "database" },
+      { to: "/settings/security", label: "Security", icon: "shield" },
+      { to: "/settings/api", label: "API & MCP", icon: "key" },
+      { to: "/settings/audit", label: "Audit log", icon: "list" },
+      { to: "/settings/updates", label: "Updates", icon: "download" },
+    ],
+  },
+];
+export const GLOBAL_NAV_ITEMS = GLOBAL_NAV.flatMap((s) => s.items);
+
+/** Detailed menu of the active server. `ready` is false until setup finishes: its other pages don't work yet. */
+export function serverNav(serverId: string, projects: Pick<ProjectSummary, "slug" | "name">[], ready = true): NavSection[] {
   const sv = `/servers/${encodeURIComponent(serverId)}`;
+  const overview: NavSection = { items: [{ to: sv, label: "Overview", icon: "home" }] };
+  if (!ready) return [overview];
   return [
-    {
-      items: [
-        { to: "/", label: "Projects", icon: "folder" },
-        { to: "/env-groups", label: "Environment Groups", icon: "layers" },
-      ],
-    },
-    {
-      section: "Servers",
-      items: [{ to: "/servers", label: "All servers", icon: "server" }],
-    },
+    overview,
+    ...(projects.length
+      ? [{ section: "Projects", items: projects.map((p): NavItem => ({ to: `/projects/${p.slug}`, label: p.name, icon: "folder" })) }]
+      : []),
     {
       section: "Docker",
       items: [
@@ -42,38 +63,19 @@ export function navFor(serverId: string): NavSection[] {
       items: [
         { to: `${sv}/metrics`, label: "Metrics", icon: "activity" },
         { to: `${sv}/cleanup`, label: "Cleanup", icon: "broom" },
-        { to: "/terminal", label: "Terminal", icon: "terminal" },
-      ],
-    },
-    {
-      section: "Settings",
-      items: [
-        { to: "/settings/github", label: "GitHub", icon: "git" },
-        { to: "/settings/domains", label: "Domains", icon: "globe" },
-        { to: "/settings/backups", label: "Backups", icon: "database" },
-        { to: "/settings/security", label: "Security", icon: "shield" },
-        { to: "/settings/api", label: "API & MCP", icon: "key" },
-        { to: "/settings/audit", label: "Audit log", icon: "list" },
-        { to: "/settings/updates", label: "Updates", icon: "download" },
+        { to: `${sv}/terminal`, label: "Terminal", icon: "terminal" },
+        { to: `${sv}/settings`, label: "Server settings", icon: "settings" },
       ],
     },
   ];
 }
 
-/** For lookups that don't depend on the server (titles, command palette): the local server's paths. */
-export const NAV = navFor("local");
-export const ALL_NAV_ITEMS = NAV.flatMap((s) => s.items);
-
-/** The active item is the one with the longest matching path (so /servers/x/containers is "Containers", not "All servers"). */
+/** The active item is the one with the longest matching path (so /servers/x/containers is "Containers", not "Overview"). */
 export function activeNavItem(items: NavItem[], pathname: string): NavItem | undefined {
   let best: NavItem | undefined;
   for (const item of items) {
-    const hit = item.to === "/" ? pathname === "/" || pathname.startsWith("/projects") : pathname === item.to || pathname.startsWith(`${item.to}/`);
+    const hit = pathname === item.to || (item.to !== "/" && pathname.startsWith(`${item.to}/`));
     if (hit && (!best || item.to.length > best.to.length)) best = item;
   }
   return best;
-}
-
-export function isNavActive(item: NavItem, pathname: string): boolean {
-  return activeNavItem(ALL_NAV_ITEMS, pathname) === item;
 }

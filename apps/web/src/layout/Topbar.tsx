@@ -6,7 +6,9 @@ import { Button } from "../ui/Button";
 import { Kbd } from "../ui/Feedback";
 import { Icon, Logo } from "../ui/Icon";
 import { useServers } from "../api/servers";
-import { ALL_NAV_ITEMS } from "./nav";
+import { newProjectPath, projectSlugFromPath, useActiveServer } from "../lib/current-server";
+import { activeNavItem, GLOBAL_NAV_ITEMS } from "./nav";
+import { ServerPicker } from "./ServerPicker";
 
 const SERVER_TAB_LABEL: Record<string, string> = {
   containers: "Containers",
@@ -17,27 +19,24 @@ const SERVER_TAB_LABEL: Record<string, string> = {
   metrics: "Metrics",
   cleanup: "Cleanup",
   terminal: "Terminal",
-  settings: "Settings",
+  settings: "Server settings",
 };
 
+/** Where we are inside the active server or the panel; the server itself is shown by the picker next to it. */
 function useBreadcrumbs(): { label: string; to?: string }[] {
   const { pathname } = useLocation();
-  const servers = useServers();
-  if (pathname === "/") return [{ label: "Overview" }];
+  const { id, resolving } = useActiveServer();
+  const { data: overview } = useOverview();
+  if (pathname === "/") return [{ label: "Home" }];
   if (pathname === "/servers") return [{ label: "Servers" }];
   if (pathname === "/servers/new") return [{ label: "Servers", to: "/servers" }, { label: "Add server" }];
-  const sv = /^\/servers\/([^/]+)(?:\/([^/]+))?/.exec(pathname);
-  if (sv) {
-    const id = decodeURIComponent(sv[1]!);
-    const name = servers.data?.find((s) => s.id === id)?.name ?? id;
-    const crumbs: { label: string; to?: string }[] = [{ label: "Servers", to: "/servers" }, { label: name, to: sv[2] ? `/servers/${sv[1]}` : undefined }];
-    if (sv[2]) crumbs.push({ label: SERVER_TAB_LABEL[sv[2]] ?? sv[2] });
-    return crumbs;
-  }
-  if (pathname === "/projects/new") return [{ label: "Projects", to: "/" }, { label: "New project" }];
-  const project = /^\/projects\/([^/]+)/.exec(pathname);
-  if (project) return [{ label: "Projects", to: "/" }, { label: decodeURIComponent(project[1]!) }];
-  const item = ALL_NAV_ITEMS.find((i) => pathname === i.to || pathname.startsWith(`${i.to}/`));
+  const sv = /^\/servers\/[^/]+(?:\/([^/]+))?/.exec(pathname);
+  if (sv) return id || resolving ? [{ label: sv[1] ? (SERVER_TAB_LABEL[sv[1]] ?? "Not found") : "Overview" }] : [{ label: "Not found" }];
+  const home = id ? `/servers/${encodeURIComponent(id)}` : "/";
+  if (pathname === "/projects/new") return [{ label: "Projects", to: home }, { label: "New project" }];
+  const slug = projectSlugFromPath(pathname);
+  if (slug) return [{ label: "Projects", to: home }, { label: overview?.projects.find((p) => p.slug === slug)?.name ?? slug }];
+  const item = activeNavItem(GLOBAL_NAV_ITEMS, pathname);
   if (item?.to.startsWith("/settings/")) return [{ label: "Settings" }, { label: item.label }];
   return [{ label: item?.label ?? "Not found" }];
 }
@@ -50,6 +49,7 @@ export function Topbar({ onOpenPalette, onOpenMenu }: { onOpenPalette: () => voi
   const navigate = useNavigate();
   const alerts = overview?.alerts ?? [];
   const servers = useServers();
+  const active = useActiveServer();
   // A changed host key isn't an alert row (the connection is refused), but it needs attention just the same.
   const keyChanged = (servers.data ?? []).filter((s) => s.status === "host_key_mismatch");
   const offline = alerts.find((a) => a.kind === "server_offline");
@@ -59,10 +59,10 @@ export function Topbar({ onOpenPalette, onOpenMenu }: { onOpenPalette: () => voi
       ? "/settings/domains"
       : alerts.find((a) => a.serverId)
         ? `/servers/${alerts.find((a) => a.serverId)!.serverId}/metrics`
-        : "/metrics";
+        : "/servers/local/metrics";
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b-[1.5px] border-line bg-bg px-4 nav:gap-4 nav:px-5">
+    <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-line bg-bg px-4 nav:gap-4 nav:px-5">
       <button
         type="button"
         onClick={onOpenMenu}
@@ -76,15 +76,7 @@ export function Topbar({ onOpenPalette, onOpenMenu }: { onOpenPalette: () => voi
         <span className="hidden sm:inline">VPS master</span>
       </Link>
 
-      <button
-        type="button"
-        className="hidden h-8 cursor-default items-center gap-2 border-[1.5px] border-line-soft px-2.5 font-mono text-xs md:flex"
-        title="Multi-server support is planned"
-        aria-label={`Current server: ${overview?.server.hostname ?? "this server"}`}
-      >
-        {overview?.server.hostname ?? "server"}
-        <Icon name="chevronDown" size={12} />
-      </button>
+      <ServerPicker />
 
       <nav aria-label="Breadcrumb" className="hidden min-w-0 items-center gap-2 text-muted lg:flex">
         {crumbs.map((c, i) => (
@@ -106,7 +98,7 @@ export function Topbar({ onOpenPalette, onOpenMenu }: { onOpenPalette: () => voi
       <button
         type="button"
         onClick={onOpenPalette}
-        className="flex h-9 w-9 cursor-pointer items-center gap-2 border-[1.5px] border-line-soft px-2.5 text-left text-[13px] text-muted transition-colors hover:border-line sm:w-[300px]"
+        className="flex h-9 w-9 cursor-pointer items-center gap-2 border border-line-soft px-2.5 text-left text-[13px] text-muted shrink-0 transition-colors hover:border-line-strong sm:w-[220px] lg:w-[300px]"
         aria-label="Search or run a command"
       >
         <Icon name="search" size={14} className="shrink-0" />
@@ -141,8 +133,8 @@ export function Topbar({ onOpenPalette, onOpenMenu }: { onOpenPalette: () => voi
       <Button
         variant="primary"
         icon="plus"
-        className="hidden sm:inline-flex"
-        onClick={() => navigate("/projects/new")}
+        className="max-sm:hidden"
+        onClick={() => navigate(newProjectPath(active.id))}
       >
         New
       </Button>
@@ -158,12 +150,18 @@ export function Topbar({ onOpenPalette, onOpenMenu }: { onOpenPalette: () => voi
           <DropdownMenu.Content
             align="end"
             sideOffset={6}
-            className="z-50 min-w-[220px] border-strong bg-bg py-1 shadow-hard"
+            className="z-50 min-w-[220px] border-strong bg-bg py-1 shadow-pop"
           >
             <div className="border-b border-line-soft px-3.5 py-2.5">
               <div className="label-mono">Signed in as</div>
               <div className="mt-0.5 truncate text-sm">{me?.user?.email}</div>
             </div>
+            <DropdownMenu.Item
+              className="flex cursor-pointer items-center gap-2 px-3.5 py-2 text-sm outline-none data-[highlighted]:bg-accent-soft"
+              onSelect={() => navigate("/settings/github")}
+            >
+              <Icon name="settings" size={14} /> Panel settings
+            </DropdownMenu.Item>
             <DropdownMenu.Item
               className="flex cursor-pointer items-center gap-2 px-3.5 py-2 text-sm outline-none data-[highlighted]:bg-accent-soft"
               onSelect={() => navigate("/settings/security")}
